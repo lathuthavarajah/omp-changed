@@ -47,13 +47,13 @@ export async function headSnapshot(root: string): Promise<Snapshot> {
 /** Writes a snapshot's files to `dir` without registering a git worktree. */
 export async function materialize(
 	root: string,
-	commit: string,
+	treeish: string,
 	dir: string,
 	extras: { link: string[]; copy: string[] },
 ): Promise<void> {
 	await mkdir(dir, { recursive: true });
 	await withTempIndex(async (_index, env) => {
-		await run("git", ["read-tree", commit], { cwd: root, env });
+		await run("git", ["read-tree", treeish], { cwd: root, env });
 		await run("git", ["checkout-index", "-a", "-f", `--prefix=${dir}/`], { cwd: root, env });
 	});
 	for (const path of extras.link) {
@@ -69,7 +69,8 @@ export function changedFiles(root: string, before: string, after: string): Promi
 	return run("git", ["diff", "--name-only", before, after], { cwd: root }).then(out => out.split("\n").filter(Boolean));
 }
 
-async function withTempIndex<T>(fn: (index: string, env: Record<string, string>) => Promise<T>): Promise<T> {
+/** Runs `fn` with a scratch index, so git commands in it cannot touch the user's. */
+export async function withTempIndex<T>(fn: (index: string, env: Record<string, string>) => Promise<T>): Promise<T> {
 	const dir = await tempDir("index");
 	const index = join(dir, "index");
 	try {

@@ -9,18 +9,20 @@ const TEMP_PREFIX = "omp-changed-";
 export function run(
 	command: string,
 	args: string[],
-	options: { cwd?: string; env?: Record<string, string> } = {},
+	options: { cwd?: string; env?: Record<string, string>; input?: string; encoding?: "utf8" | "latin1" } = {},
 ): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>();
-	execFile(
+	const { encoding = "utf8" } = options;
+	const child = execFile(
 		command,
 		args,
-		{ cwd: options.cwd, env: { ...process.env, ...options.env }, maxBuffer: 256 * 1024 * 1024 },
+		{ cwd: options.cwd, env: { ...process.env, ...options.env }, encoding, maxBuffer: 256 * 1024 * 1024 },
 		(error, stdout, stderr) => {
 			if (error) reject(new Error(`${command} ${args[0] ?? ""} failed: ${stderr.trim() || error.message}`));
 			else resolve(stdout);
 		},
 	);
+	if (options.input !== undefined) child.stdin?.end(options.input, encoding);
 	return promise;
 }
 
