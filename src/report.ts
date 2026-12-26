@@ -1,0 +1,69 @@
+import type { ApiItem, Item, PageItem, Result } from "./compare";
+
+const MAX_CHANGES = 25;
+
+export type MessagePart = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
+export function headline(result: Result): string {
+	if (result.startError) return "The new version does not start";
+	const changed = result.items.filter(item => item.changed).length;
+	if (changed === 0) return `Nothing changed across ${result.items.length} checks`;
+	return `${changed} of ${result.items.length} checks changed`;
+}
+
+/** What the agent gets from the `compare_behavior` tool. */
+export function describeResult(result: Result): MessagePart[] {
+	if (result.startError) return [{ type: "text", text: `The new version does not start.\n\n${result.startError}` }];
+	const changed = result.items.filter(item => item.changed);
+	const same = result.items.filter(item => !item.changed);
+	const parts: MessagePart[] = [{ type: "text", text: `${headline(result)} (before = ${result.before.label}).` }];
+	for (const item of changed) parts.push(...describeItem(item, result));
+	if (same.length) parts.push({ type: "text", text: `SAME: ${same.map(titleOf).join(", ")}` });
+	return parts;
+}
+
+/** What the agent gets when the user clicks "Looks wrong". */
+export function describeRejection(result: Result, item: Item | undefined, note: string): MessagePart[] {
+	const comment = note ? `\n\nMy note: ${note}` : "";
+	if (!item) {
+		return [{ type: "text", text: `Your change stops the app from starting. Please fix it.${comment}\n\n${result.startError}` }];
+	}
+	return [
+		{
+			type: "text",
+			text: `I compared the app before and after your edits. ${titleOf(item)} changed in a way that looks wrong. Find the cause and fix it, keeping the intended parts of your change.${comment}`,
+		},
+		...describeItem(item, result),
+	];
+}
+
+function describeItem(item: Item, result: Result): MessagePart[] {
+	return item.kind === "api" ? [{ type: "text", text: describeApi(item) }] : describePage(item, result);
+}
+
+function describeApi(item: ApiItem): string {
+	const lines = item.diff.changes.slice(0, MAX_CHANGES).map(c => `- ${c.path}: ${c.before} -> ${c.after}`);
+	const rest = item.diff.changes.length - lines.length;
+	if (rest > 0) lines.push(`- ...and ${rest} more`);
+	return `CHANGED: ${titleOf(item)}\n${lines.join("\n")}`;
+}
+
+function describePage(item: PageItem, result: Result): MessagePart[] {
+	const lines = [`CHANGED: ${titleOf(item)}, ${item.diff.boxes.length} area(s)`];
+	for (const line of item.textRemoved.slice(0, MAX_CHANGES)) lines.push(`- text gone: ${line}`);
+	for (const line of item.textAdded.slice(0, MAX_CHANGES)) lines.push(`- text new: ${line}`);
+	const causes = result.items.filter(i => i.kind === "api" && i.changed && item.requests.includes(i.path));
+	if (causes.length) lines.push(`This page loads responses that also changed: ${causes.map(titleOf).join(", ")}`);
+	const { cropBefore, cropAfter } = item.diff;
+	if (!cropBefore) return [{ type: "text", text: lines.join("\n") }];
+	lines.push("Screenshots of the changed area, before then after:");
+	return [
+		{ type: "text", text: lines.join("\n") },
+		{ type: "image", data: cropBefore, mimeType: "image/png" },
+		{ type: "image", data: cropAfter, mimeType: "image/png" },
+	];
+}
+
+function titleOf(item: Item): string {
+	return item.kind === "page" ? `Page ${item.path}` : `GET ${item.path}`;
+}

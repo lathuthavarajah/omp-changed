@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changed</title>
+<style>
+:root {
+	color-scheme: light dark;
+	--bg: light-dark(#f7f7f5, #141517);
+	--panel: light-dark(#ffffff, #1c1d20);
+	--line: light-dark(#e2e2de, #303237);
+	--text: light-dark(#1d1e20, #e9e9e6);
+	--muted: light-dark(#65676c, #9a9ca3);
+	--changed: light-dark(#a84300, #ff9d5c);
+	--changed-bg: light-dark(#fdeee2, #3a2415);
+	--same: light-dark(#2f6b45, #7fc79a);
+	--before: light-dark(#a3262a, #ff8f8f);
+	--after: light-dark(#1f6b3a, #7fd49b);
+	--mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto 1fr; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { margin: 0; font-size: 16px; }
+h2 { margin: 0; font: 600 18px/1.4 var(--mono); overflow-wrap: anywhere; }
+h3 { margin: 24px 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.grow { flex: 1; min-width: 0; }
+.muted { color: var(--muted); }
+button, a.button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; text-decoration: none; white-space: nowrap; }
+button:hover, a.button:hover { border-color: var(--muted); }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--changed); outline-offset: 1px; }
+button:disabled { opacity: .5; cursor: default; }
+button.accept { border-color: var(--same); color: var(--same); }
+button.wrong { border-color: var(--changed); color: var(--changed); }
+main { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+nav { overflow-y: auto; border-right: 1px solid var(--line); padding: 12px; }
+nav h3 { margin: 12px 8px 4px; }
+nav button { display: flex; align-items: center; gap: 8px; width: 100%; border: 1px solid transparent; background: none; text-align: left; padding: 6px 8px; }
+nav button[aria-current="true"] { background: var(--panel); border-color: var(--line); }
+nav .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--mono); }
+.badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 1px 6px; border-radius: 4px; }
+.badge.changed { color: var(--changed); background: var(--changed-bg); }
+.badge.same { color: var(--same); }
+#detail { overflow-y: auto; padding: 20px 24px 48px; min-width: 0; }
+.title { display: flex; align-items: center; gap: 12px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; align-items: center; }
+.bar input[type="text"] { flex: 1; min-width: 180px; max-width: 480px; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+figure { margin: 0; min-width: 0; }
+figcaption { margin-bottom: 6px; font-weight: 600; }
+.shot { position: relative; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff; }
+.canvas { position: absolute; }
+.canvas img { display: block; width: 100%; }
+.box { position: absolute; border: 2px solid #e8590c; background: rgb(232 89 12 / .12); border-radius: 3px; }
+.box.ignored { border: 1px dashed #868e96; background: rgb(134 142 150 / .15); }
+.box span { position: absolute; left: -2px; bottom: 100%; background: #e8590c; color: #fff; font: 700 10px/1.5 system-ui, sans-serif; padding: 0 5px; border-radius: 3px 3px 0 0; }
+.box.flip span { bottom: auto; top: 0; left: 0; border-radius: 0 0 3px 0; }
+.plain .box { display: none; }
+table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th { font-size: 12px; color: var(--muted); }
+td { font: 13px/1.5 var(--mono); }
+td.before, .gone { color: var(--before); }
+td.after, .new { color: var(--after); }
+pre { margin: 0; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.5 var(--mono); overflow: auto; max-height: 480px; white-space: pre-wrap; overflow-wrap: anywhere; }
+ul { margin: 0; padding-left: 18px; }
+#notice { padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--changed-bg); }
+#notice:empty { display: none; }
+.top { display: contents; }
+#head { grid-row: 1; }
+@media (max-width: 900px) {
+	main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+	nav { max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--line); }
+	.shots { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div id="head">
+	<header>
+		<div class="grow"><h1 id="headline">Loading</h1><div class="muted" id="sub"></div></div>
+		<a class="button" id="open-before" target="_blank" rel="noreferrer" hidden>Open before</a>
+		<a class="button" id="open-after" target="_blank" rel="noreferrer" hidden>Open after</a>
+		<button id="rerun">Compare again</button>
+		<button id="accept" class="accept">Accept all</button>
+	</header>
+	<div id="notice" role="status"></div>
+</div>
+<main><nav id="list" aria-label="Checks"></nav><section id="detail"></section></main>
+<script>
+const $ = id => document.getElementById(id);
+/** Builds DOM with text nodes only: paths, bodies and page text come from the app under test. */
+function el(tag, props = {}, ...children) {
+	const node = document.createElement(tag);
+	for (const [key, value] of Object.entries(props)) {
+		if (key === "class") node.className = value;
+		else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+		else if (key === "style") Object.assign(node.style, value);
+		else node.setAttribute(key, value);
+	}
+	node.append(...children.filter(child => child !== undefined && child !== null));
+	return node;
+}
+
+let state = {};
+let selected;
+let highlight = true;
+let fullPage = false;
+let last = "";
+
+async function refresh() {
+	try {
+		const text = await (await fetch("state")).text();
+		if (text !== last) {
+			last = text;
+			state = JSON.parse(text);
+			render();
+		}
+	} catch {
+		last = "";
+		$("headline").textContent = "omp is not running";
+		$("sub").textContent = "Run /changed in omp to open a new page.";
+		for (const button of document.querySelectorAll("button")) button.disabled = true;
+	}
+}
+
+async function post(action, body = {}) {
+	const res = await fetch(action, { method: "POST", body: JSON.stringify(body) });
+	const reply = await res.json();
+	if (reply.error) $("notice").textContent = reply.error;
+	else await refresh();
+	return !reply.error;
+}
+
+function render() {
+	const { result, step, error, notice, project } = state;
+	document.title = `${project}: ${step ? "comparing" : result ? result.headline : "changed"}`;
+	$("headline").textContent = step ?? (error ? "Comparison failed" : result?.headline ?? "Nothing to review");
+	$("sub").textContent = result
+		? `${project} · before: ${result.before.label}, ${new Date(result.before.takenAt).toLocaleString()} · ${result.files.length} file${result.files.length === 1 ? "" : "s"} edited`
+		: project;
+	$("notice").textContent = notice ?? "";
+	$("rerun").disabled = Boolean(step);
+	$("accept").disabled = Boolean(step || !result || result.startError);
+	for (const side of ["before", "after"]) {
+		const link = $(`open-${side}`);
+		link.hidden = Boolean(step || !result?.urls[side]);
+		if (result?.urls[side]) link.href = result.urls[side];
+	}
+	renderList(result);
+	renderDetail(result, error, step);
+}
+
+function renderList(result) {
+	const items = result?.items ?? [];
+	if (!items.some(item => item.id === selected)) selected = (items.find(item => item.changed) ?? items[0])?.id;
+	const group = (title, kind) => {
+		const rows = items.filter(item => item.kind === kind).sort((a, b) => b.changed - a.changed);
+		if (!rows.length) return [];
+		return [
+			el("h3", {}, title),
+			...rows.map(item =>
+				el(
+					"button",
+					{ "aria-current": String(item.id === selected), title: item.path, onclick: () => { selected = item.id; render(); } },
+					el("span", { class: "path" }, item.path),
+					badge(item.changed),
+				),
+			),
+		];
+	};
+	$("list").replaceChildren(...group("Pages", "page"), ...group("API responses", "api"));
+}
+
+const badge = changed => el("span", { class: `badge ${changed ? "changed" : "same"}` }, changed ? "CHANGED" : "SAME");
+
+function renderDetail(result, error, step) {
+	const detail = $("detail");
+	if (error) return detail.replaceChildren(el("h2", {}, "Could not compare"), el("pre", {}, error));
+	if (result?.startError) {
+		return detail.replaceChildren(
+			el("div", { class: "title" }, el("h2", {}, "The new version does not start"), badge(true)),
+			rejectBar(""),
+			el("pre", {}, result.startError),
+		);
+	}
+	const item = result?.items.find(candidate => candidate.id === selected);
+	if (!item) return detail.replaceChildren(el("p", { class: "muted" }, step ? "Results appear here." : "Ask omp for a change, then compare."));
+	const title = el("div", { class: "title" }, el("h2", {}, item.kind === "api" ? `GET ${item.path}` : item.path), badge(item.changed));
+	detail.replaceChildren(title, item.changed ? rejectBar(item.id) : "", ...(item.kind === "page" ? pageDetail(item, result) : apiDetail(item)));
+}
+
+function rejectBar(id) {
+	const note = el("input", { type: "text", placeholder: "Optional: what should it be?", "aria-label": "Note for the agent" });
+	const send = async event => {
+		event.preventDefault();
+		button.disabled = true;
+		if (!(await post("reject", { id, note: note.value }))) button.disabled = false;
+	};
+	const button = el("button", { class: "wrong", type: "submit" }, "Looks wrong");
+	return el("form", { class: "bar", onsubmit: send }, note, button);
+}
+
+function pageDetail(item, result) {
+	const { width, height, boxes, ignored } = item.diff;
+	const region = fullPage ? { x: 0, y: 0, width, height } : item.diff.region;
+	const overlay = () => [
+		...ignored.map(box => el("div", { class: "box ignored", style: place(box), title: "Ignored: also differs between two runs of the old code" })),
+		...boxes.map(box => el("div", { class: `box${box.y < 24 ? " flip" : ""}`, style: place(box) }, el("span", {}, "CHANGED"))),
+	];
+	const place = box => ({
+		left: `${(box.x / width) * 100}%`,
+		top: `${(box.y / height) * 100}%`,
+		width: `${(box.width / width) * 100}%`,
+		height: `${(box.height / height) * 100}%`,
+	});
+	/** Shows `region` by sizing the full screenshot past the frame and shifting it. */
+	const shot = (side, label) =>
+		el("figure", {}, el("figcaption", {}, label),
+			el("div", { class: "shot", style: { aspectRatio: `${region.width} / ${region.height}` } },
+				el("div", { class: "canvas", style: {
+					width: `${(width / region.width) * 100}%`,
+					height: `${(height / region.height) * 100}%`,
+					left: `${(-region.x / region.width) * 100}%`,
+					top: `${(-region.y / region.height) * 100}%`,
+				} }, el("img", { src: `${item.image}/${side}`, alt: `${label}: ${item.path}` }), ...overlay())));
+	const shots = el("div", { class: `shots${highlight ? "" : " plain"}` }, shot("before", "Before"), shot("after", "After"));
+	const check = (label, checked, onchange) => {
+		const input = el("input", { type: "checkbox", onchange });
+		input.checked = checked;
+		return el("label", {}, input, ` ${label}`);
+	};
+	const out = [el("div", { class: "bar" },
+		check("Highlight changes", highlight, event => {
+			highlight = event.target.checked;
+			shots.classList.toggle("plain", !highlight);
+		}),
+		boxes.length ? check("Full page", fullPage, event => { fullPage = event.target.checked; render(); }) : undefined)];
+	const causes = result.items.filter(other => other.kind === "api" && other.changed && item.requests.includes(other.path));
+	if (item.changed && causes.length) {
+		out.push(el("div", { class: "bar" }, el("span", {}, "This page loads responses that also changed:"),
+			...causes.map(cause => el("button", { onclick: () => { selected = cause.id; render(); } }, `GET ${cause.path}`))));
+	}
+	out.push(shots);
+	if (item.textRemoved.length + item.textAdded.length) {
+		out.push(el("h3", {}, "Text on the page"), el("ul", {},
+			...item.textRemoved.slice(0, 50).map(line => el("li", { class: "gone" }, `Gone: ${line}`)),
+			...item.textAdded.slice(0, 50).map(line => el("li", { class: "new" }, `New: ${line}`))));
+	}
+	if (ignored.length) out.push(el("p", { class: "muted" }, `${ignored.length} area${ignored.length === 1 ? "" : "s"} ignored (dashed): they differ between two runs of the old code too.`));
+	return out;
+}
+
+function apiDetail(item) {
+	const { changes, ignored } = item.diff;
+	const out = [];
+	if (changes.length) {
+		out.push(el("table", {},
+			el("thead", {}, el("tr", {}, el("th", {}, "What"), el("th", {}, "Before"), el("th", {}, "After"))),
+			el("tbody", {}, ...changes.slice(0, 200).map(change =>
+				el("tr", {}, el("td", {}, change.path), el("td", { class: "before" }, change.before), el("td", { class: "after" }, change.after))))));
+		if (changes.length > 200) out.push(el("p", { class: "muted" }, `${changes.length - 200} more not shown.`));
+	}
+	if (ignored.length) out.push(el("p", { class: "muted" }, `Ignored, because runs of the old code differ here too or .changed.json says so: ${ignored.join(", ")}`));
+	out.push(el("h3", {}, "Full responses"), el("div", { class: "shots" }, ...["before", "after"].map(side =>
+		el("figure", {}, el("figcaption", {}, `${side === "before" ? "Before" : "After"}: ${item[side].status || "failed"}, ${item[side].ms} ms`), el("pre", {}, pretty(item[side].body))))));
+	return out;
+}
+
+function pretty(body) {
+	try {
+		return JSON.stringify(JSON.parse(body), null, 2);
+	} catch {
+		return body;
+	}
+}
+
+$("rerun").addEventListener("click", () => post("rerun"));
+$("accept").addEventListener("click", () => post("accept"));
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
