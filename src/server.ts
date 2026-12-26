@@ -44,6 +44,7 @@ export function startServer(actions: Actions): UiServer {
 				}
 				if (route === "state") return Response.json(stateOf(actions.view()));
 				if (route === "image") return image(actions.view().result, rest);
+				if (route === "diff") return Response.json(actions.view().result?.diff ?? []);
 			}
 			if (req.method === "POST") {
 				try {
@@ -64,7 +65,7 @@ export function startServer(actions: Actions): UiServer {
 	return { url: `http://127.0.0.1:${server.port}/${token}/`, stop: () => void server.stop(true) };
 }
 
-/** The view without image bytes, which the page loads separately. */
+/** The view without image bytes and the code diff, which the page loads separately. */
 function stateOf(view: View): object {
 	const { result, ...rest } = view;
 	if (!result) return rest;
@@ -74,7 +75,8 @@ function stateOf(view: View): object {
 		const { cropBefore: _before, cropAfter: _after, ...shown } = diff;
 		return { ...page, diff: shown, image: `image/${result.finishedAt}/${index}` };
 	});
-	return { ...rest, result: { ...result, items, headline: headline(result) } };
+	const { diff: _diff, ...summary } = result;
+	return { ...rest, result: { ...summary, items, headline: headline(result) } };
 }
 
 function image(result: Result | undefined, [run, index, side]: string[]): Response {

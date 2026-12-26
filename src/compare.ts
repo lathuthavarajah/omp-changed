@@ -1,8 +1,10 @@
 import { Browser, type ImageDiff, type Shot } from "./browser";
 import type { Config } from "./config";
-import { AppCopy, removeStale, StartError } from "./copies";
-import { type ApiDiff, type ApiResponse, diffResponses } from "./diff";
+import { AppCopy, DatabaseTemplate, removeStale, StartError } from "./copies";
+import { type ApiDiff, type ApiResponse, type Change, diffResponses } from "./diff";
+import { type DiffFile, Patch } from "./patch";
 import { changedFiles, type Snapshot } from "./snapshot";
+import { type Cause, traceCauses } from "./trace";
 
 /**
  * Copies of the old code whose only job is to reveal noise. With one, a value that varies between
@@ -16,6 +18,10 @@ const CONTROLS = 2;
  * copies can show the same second while the new one shows the next, and clocks look like changes.
  */
 const CONTROL_OFFSET_MS = 1100;
+
+/** Tracing gives up on narrowing further after this many versions of the app. */
+const MAX_TRIALS = 40;
+const TRIALS_AT_ONCE = 3;
 
 export interface PageItem {
 	kind: "page";
@@ -41,10 +47,30 @@ export interface ApiItem {
 
 export type Item = PageItem | ApiItem;
 
+/** Which edits caused which changes. Filled in while it runs. */
+export interface Trace {
+	status: "running" | "done" | "failed";
+	trials: number;
+	/** `changes` holds ids from `changeIds`; `pieces` index into `Result.diff`. */
+	causes: Cause[];
+	/** Changes that come out differently each time the new code runs, so no edit can be singled out. */
+	unstable: string[];
+	/** The trial limit was reached, so some causes may include edits that do not matter. */
+	limited: boolean;
+	error?: string;
+}
+
+/** What the old code and its controls returned, kept to judge trial versions by the same rules. */
+type Evidence =
+	| { item: PageItem; before: Shot; controls: Shot[]; after: Shot }
+	| { item: ApiItem; before: ApiResponse; controls: ApiResponse[] };
+
 export interface Result {
 	before: Snapshot;
 	after: Snapshot;
 	files: string[];
+	diff: DiffFile[];
+	trace?: Trace;
 	items: Item[];
 	/** Set when the new code does not build or start; `items` is empty then. */
 	startError?: string;
@@ -55,6 +81,9 @@ export interface Result {
 /** One before/after comparison. The two copies stay up after `run` so they can be opened by hand. */
 export class Comparison {
 	#copies: AppCopy[] = [];
+	#template: DatabaseTemplate | undefined;
+	#patch: Patch | undefined;
+	#evidence: Evidence[] = [];
 	#browser: Browser | undefined;
 	#stopped = false;
 
@@ -79,6 +108,9 @@ export class Comparison {
 		const browser = this.#browser;
 		this.#browser = undefined;
 		await Promise.allSettled([...copies.map(copy => copy.stop()), browser?.close()]);
+		const template = this.#template;
+		this.#template = undefined;
+		await template?.drop();
 	}
 
 	/** Synchronous, for process exit. Folders and databases are left for `removeStale`. */
@@ -89,10 +121,13 @@ export class Comparison {
 
 	async #run(before: Snapshot, after: Snapshot): Promise<Result> {
 		const { config, root } = this;
+		const patch = await Patch.between(root, before.commit, after.commit);
+		this.#patch = patch;
 		const result: Result = {
 			before,
 			after,
 			files: await changedFiles(root, before.commit, after.commit),
+			diff: patch.files,
 			items: [],
 			urls: { before: "", after: "" },
 			finishedAt: 0,
@@ -100,10 +135,11 @@ export class Comparison {
 
 		this.#step("Copying code and data");
 		await removeStale(config.database?.url);
-		const old = await this.#prepare("before", before);
+		if (config.database) this.#template = await DatabaseTemplate.create(config.database.url);
+		const old = await this.#prepare("before", before.commit);
 		const controls: AppCopy[] = [];
-		for (let i = 0; i < CONTROLS; i++) controls.push(await this.#prepare("control", before, old));
-		const fresh = await this.#prepare("after", after, old);
+		for (let i = 0; i < CONTROLS; i++) controls.push(await this.#prepare("control", before.commit));
+		const fresh = await this.#prepare("after", after.commit);
 
 		this.#step("Starting old and new versions");
 		const later = async <T>(work: () => Promise<T>) => {
@@ -142,6 +178,7 @@ export class Comparison {
 				const item = pageItem(path, a, noise, b, diff);
 				for (const request of item.requests) paths.add(request);
 				result.items.push(item);
+				this.#evidence.push({ item, before: a, controls: noise, after: b });
 			}
 			this.#browser = undefined;
 			await browser.close();
@@ -157,7 +194,7 @@ export class Comparison {
 			this.#step(`Checking GET ${path} for noise`);
 			const noise = await Promise.all(controls.map(control => get(control.url + path, config.headers)));
 			const diff = diffResponses(a, noise, b, config.ignore);
-			result.items.push({
+			const item: ApiItem = {
 				kind: "api",
 				id: `api:${path}`,
 				path,
@@ -165,7 +202,9 @@ export class Comparison {
 				diff,
 				before: a,
 				after: b,
-			});
+			};
+			result.items.push(item);
+			this.#evidence.push({ item, before: a, controls: noise });
 		}
 
 		this.#copies = this.#copies.filter(copy => !controls.includes(copy));
@@ -173,11 +212,109 @@ export class Comparison {
 		return { ...result, finishedAt: Date.now() };
 	}
 
-	async #prepare(name: AppCopy["name"], snapshot: Snapshot, twin?: AppCopy): Promise<AppCopy> {
+	/** Works out which edits caused each change, updating `result.trace` as it goes. Never rejects. */
+	async trace(result: Result): Promise<void> {
+		const patch = this.#patch;
+		const changes = new Set(result.items.flatMap(changeIds));
+		if (!patch?.pieceCount || !changes.size) return;
+		const trace: Trace = { status: "running", trials: 0, causes: [], unstable: [], limited: false };
+		result.trace = trace;
+		try {
+			if (patch.pieceCount > 1) {
+				if (result.items.some(item => item.changed && item.kind === "page")) this.#browser = await Browser.launch();
+				// Undoing nothing: whatever still looks different varies on its own.
+				trace.trials++;
+				trace.unstable = [...((await this.#tryVersion(await patch.undo([]))) ?? [])];
+				for (const change of trace.unstable) changes.delete(change);
+			}
+			const slots = Array.from({ length: TRIALS_AT_ONCE }, () => Promise.resolve());
+			let turn = 0;
+			const seen = new Map<string, Promise<Set<string> | undefined>>();
+			await traceCauses(
+				patch.pieceCount,
+				changes,
+				undone => {
+					const key = undone.join();
+					const known = seen.get(key);
+					if (known) return known;
+					if (trace.trials >= MAX_TRIALS) {
+						trace.limited = true;
+						return Promise.resolve(undefined);
+					}
+					trace.trials++;
+					const slot = turn++ % TRIALS_AT_ONCE;
+					const trial = slots[slot]!.then(async () => this.#tryVersion(await patch.undo(undone)));
+					slots[slot] = trial.then(
+						() => {},
+						() => {},
+					);
+					seen.set(key, trial);
+					return trial;
+				},
+				cause => trace.causes.push(cause),
+			);
+			trace.status = "done";
+		} catch (error) {
+			trace.status = "failed";
+			trace.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			const browser = this.#browser;
+			this.#browser = undefined;
+			await browser?.close();
+		}
+	}
+
+	/** Runs one version of the code. Returns the changes that look different in it, or undefined if it does not run. */
+	async #tryVersion(tree: string): Promise<Set<string> | undefined> {
+		const { config } = this;
+		let copy: AppCopy | undefined;
+		try {
+			copy = await this.#prepare("trial", tree);
+			await copy.start();
+			const altered = new Set<string>();
+			for (const evidence of this.#evidence) {
+				const { item } = evidence;
+				if (!item.changed) continue;
+				let same: boolean[];
+				if ("after" in evidence) {
+					const browser = this.#browser;
+					if (!browser) throw new Error("Comparison stopped");
+					const shot = await browser.shoot(copy.url + item.path, config);
+					const { boxes, ignored } = evidence.item.diff;
+					const different = await browser.alteredBoxes(evidence.after.png, shot.png, boxes, ignored);
+					const text = diffText(
+						evidence.before.text,
+						evidence.controls.map(control => control.text),
+						shot.text,
+					);
+					same = [
+						...different.map(value => !value),
+						...stillListed(evidence.item.textRemoved, text.removed),
+						...stillListed(evidence.item.textAdded, text.added),
+					];
+				} else {
+					const response = await get(copy.url + item.path, config.headers);
+					const { changes } = diffResponses(evidence.before, evidence.controls, response, config.ignore);
+					const key = (change: Change) => `${change.kind} ${change.path} ${change.after}`;
+					same = stillListed(evidence.item.diff.changes.map(key), changes.map(key));
+				}
+				for (const [index, id] of changeIds(item).entries()) if (!same[index]) altered.add(id);
+			}
+			return altered;
+		} catch (error) {
+			if (!this.#stopped && error instanceof StartError) return undefined;
+			throw error;
+		} finally {
+			this.#copies = this.#copies.filter(other => other !== copy);
+			await copy?.stop();
+		}
+	}
+
+	async #prepare(name: AppCopy["name"], treeish: string): Promise<AppCopy> {
 		if (this.#stopped) throw new Error("Comparison stopped");
 		const copy = new AppCopy(name, this.root, this.config);
 		this.#copies.push(copy);
-		await copy.prepare(snapshot.commit, twin);
+		await copy.prepare(treeish, this.#template);
 		return copy;
 	}
 
@@ -185,6 +322,22 @@ export class Comparison {
 		if (this.#stopped) throw new Error("Comparison stopped");
 		this.onStep(step);
 	}
+}
+
+/** One id per visible change. The page builds the same ids to link a change to its cause. */
+export function changeIds(item: Item): string[] {
+	if (item.kind === "api") return item.diff.changes.map((_, i) => `${item.id}#row:${i}`);
+	return [
+		...item.diff.boxes.map((_, i) => `${item.id}#box:${i}`),
+		...item.textRemoved.map((_, i) => `${item.id}#gone:${i}`),
+		...item.textAdded.map((_, i) => `${item.id}#new:${i}`),
+	];
+}
+
+/** For each wanted entry, whether `found` still has it as many times. */
+function stillListed(wanted: string[], found: string[]): boolean[] {
+	const count = (list: string[], entry: string) => list.filter(other => other === entry).length;
+	return wanted.map(entry => count(found, entry) >= count(wanted, entry));
 }
 
 function pageItem(path: string, before: Shot, controls: Shot[], after: Shot, diff: ImageDiff): PageItem {

@@ -1,6 +1,7 @@
-import type { ApiItem, Item, PageItem, Result } from "./compare";
+import { type ApiItem, changeIds, type Item, type PageItem, type Result } from "./compare";
 
 const MAX_CHANGES = 25;
+const MAX_CAUSE_LINES = 60;
 
 export type MessagePart = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
@@ -34,6 +35,31 @@ export function describeRejection(result: Result, item: Item | undefined, note: 
 			text: `I compared the app before and after your edits. ${titleOf(item)} changed in a way that looks wrong. Find the cause and fix it, keeping the intended parts of your change.${comment}`,
 		},
 		...describeItem(item, result),
+		...describeCauses(item, result),
+	];
+}
+
+/** The edits traced to this item so far, as diff excerpts. */
+function describeCauses(item: Item, result: Result): MessagePart[] {
+	const ids = new Set(changeIds(item));
+	const pieces = new Set(
+		result.trace?.causes.filter(cause => cause.changes.some(id => ids.has(id))).flatMap(cause => cause.pieces),
+	);
+	if (!pieces.size) return [];
+	const excerpts: string[] = [];
+	for (const file of result.diff) {
+		const lines = file.hunks.flat().filter(line => line.piece !== undefined && pieces.has(line.piece));
+		if (file.piece !== undefined && pieces.has(file.piece)) excerpts.push(`${file.path} (${file.whole} file)`);
+		else if (lines.length) excerpts.push(`${file.path}:${lines[0]!.number}`);
+		else continue;
+		excerpts.push(...lines.slice(0, MAX_CAUSE_LINES).map(line => `${line.kind}${line.text}`));
+		if (lines.length > MAX_CAUSE_LINES) excerpts.push(`...and ${lines.length - MAX_CAUSE_LINES} more lines`);
+	}
+	return [
+		{
+			type: "text",
+			text: `Undoing these edits makes it go away, so start here:\n\`\`\`diff\n${excerpts.join("\n")}\n\`\`\``,
+		},
 	];
 }
 

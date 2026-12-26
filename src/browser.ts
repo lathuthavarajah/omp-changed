@@ -192,6 +192,23 @@ export class Browser {
 		});
 	}
 
+	/** For each box, whether the page looks different there from `after`. `ignored` areas do not count. */
+	async alteredBoxes(after: string, trial: string, boxes: Box[], ignored: Box[]): Promise<boolean[]> {
+		return this.#withPage(async sessionId => {
+			const args = [after, trial, boxes, ignored].map(arg => JSON.stringify(arg)).join(", ");
+			const result = await this.#send(
+				"Runtime.evaluate",
+				{ expression: `(${alteredInPage})(${args})`, awaitPromise: true, returnByValue: true },
+				sessionId,
+			);
+			if (result.exceptionDetails) {
+				throw new Error(`Image diff failed: ${result.exceptionDetails.exception?.description ?? "unknown error"}`);
+			}
+			// `returnByValue` hands back exactly what `alteredInPage` returned.
+			return result.result.value as boolean[];
+		});
+	}
+
 	async close(): Promise<void> {
 		this.#ws?.close();
 		this.killNow();
@@ -405,4 +422,40 @@ async function diffInPage(before64: string, controls64: string[], after64: strin
 		[cropBefore, cropAfter] = await Promise.all([crop(before), crop(after)]);
 	}
 	return { width, height, boxes, ignored: boxesOf(noise), region, cropBefore, cropAfter };
+}
+
+/** Serialized into the page, so it must not reference anything outside its own body. */
+async function alteredInPage(after64: string, trial64: string, boxes: Box[], ignored: Box[]): Promise<boolean[]> {
+	/** Same colour tolerance and noise margin as `diffInPage`. */
+	const THRESHOLD = 24;
+	const MARGIN = 24;
+
+	const load = async (base64: string) => {
+		const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+		const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+		const context = new OffscreenCanvas(image.width, image.height).getContext("2d", { willReadFrequently: true })!;
+		context.drawImage(image, 0, 0);
+		return context;
+	};
+	const [after, trial] = await Promise.all([load(after64), load(trial64)]);
+	return boxes.map(box => {
+		// Pixels outside a shorter page read as transparent, so a missing area counts as different.
+		const a = after.getImageData(box.x, box.y, box.width, box.height).data;
+		const b = trial.getImageData(box.x, box.y, box.width, box.height).data;
+		for (let i = 0; i < a.length; i += 4) {
+			const delta =
+				Math.abs(a[i]! - b[i]!) +
+				Math.abs(a[i + 1]! - b[i + 1]!) +
+				Math.abs(a[i + 2]! - b[i + 2]!) +
+				Math.abs(a[i + 3]! - b[i + 3]!);
+			if (delta <= THRESHOLD) continue;
+			const x = box.x + ((i / 4) % box.width);
+			const y = box.y + Math.floor(i / 4 / box.width);
+			const noisy = ignored.some(
+				n => x >= n.x - MARGIN && x < n.x + n.width + MARGIN && y >= n.y - MARGIN && y < n.y + n.height + MARGIN,
+			);
+			if (!noisy) return true;
+		}
+		return false;
+	});
 }

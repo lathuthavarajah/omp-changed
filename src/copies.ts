@@ -22,25 +22,24 @@ export class AppCopy {
 	#stopped = false;
 
 	constructor(
-		readonly name: "before" | "control" | "after",
+		readonly name: "before" | "control" | "after" | "trial",
 		private readonly root: string,
 		private readonly config: Config,
 	) {}
 
-	/**
-	 * Files and database. Copies are prepared one at a time: the first clones the user's database, and
-	 * the others clone `twin`, so all start from identical data even if the original changes meanwhile.
-	 */
-	async prepare(commit: string, twin?: AppCopy): Promise<void> {
-		this.#dir = await tempDir(this.name);
-		await materialize(this.root, commit, this.#dir, this.config);
-		if (this.config.database) {
-			const { url } = this.config.database;
-			this.#database = `${DB_PREFIX}${process.pid}_${nextId++}_${this.name}`;
-			await cloneDatabase(twin ? withDatabase(url, twin.#database) : url, this.#database);
+	/** Creates the files and, when the project has a database, a clone of `template`. */
+	async prepare(treeish: string, template: DatabaseTemplate | undefined): Promise<void> {
+		try {
+			this.#dir = await tempDir(this.name);
+			await materialize(this.root, treeish, this.#dir, this.config);
+			if (template) {
+				this.#database = databaseName(this.name);
+				await template.cloneTo(this.#database);
+			}
+		} finally {
+			// `stop` may have run before the folder and database existed, so clean up what was just made.
+			if (this.#stopped) await this.stop();
 		}
-		// `stop` may have run before the folder and database existed, so clean up what was just made.
-		if (this.#stopped) await this.stop();
 	}
 
 	async start(): Promise<void> {
@@ -115,6 +114,42 @@ export class AppCopy {
 		if (this.#stopped) return new Error("Comparison stopped");
 		return new StartError(`The "${this.name}" copy ${what}.\n${this.#log.trim().slice(-3000)}`);
 	}
+}
+
+/**
+ * A clone of the user's database that no app ever connects to. Every copy starts from it, so all of
+ * them see identical data even if the original changes meanwhile.
+ */
+export class DatabaseTemplate {
+	#queue: Promise<unknown> = Promise.resolve();
+
+	private constructor(
+		private readonly sourceUrl: string,
+		private readonly name: string,
+	) {}
+
+	static async create(sourceUrl: string): Promise<DatabaseTemplate> {
+		const name = databaseName("template");
+		await cloneDatabase(sourceUrl, name);
+		return new DatabaseTemplate(sourceUrl, name);
+	}
+
+	/** One at a time: Postgres may refuse to copy a database that is already being copied. */
+	cloneTo(name: string): Promise<void> {
+		const clone = this.#queue.then(() => cloneDatabase(withDatabase(this.sourceUrl, this.name), name));
+		this.#queue = clone.catch(() => {});
+		return clone;
+	}
+
+	async drop(): Promise<void> {
+		await this.#queue;
+		await dropDatabase(this.sourceUrl, this.name);
+	}
+}
+
+/** Carries the process id, so a later run can tell whether the owner is still alive. */
+function databaseName(label: string): string {
+	return `${DB_PREFIX}${process.pid}_${nextId++}_${label}`;
 }
 
 /** Removes folders and database clones left behind by omp processes that were killed. */

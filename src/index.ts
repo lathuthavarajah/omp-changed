@@ -44,6 +44,8 @@ export default function changed(pi: ExtensionAPI) {
 					if (ctx.hasUI) ctx.ui.setStatus("changed", `changed: ${next}`);
 				});
 				result = await comparison.run(before, after);
+				// Not awaited: the results are useful now, and the causes appear as they are found.
+				void comparison.trace(result);
 				return result;
 			} catch (cause) {
 				error = cause instanceof Error ? cause.message : String(cause);
