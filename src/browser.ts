@@ -19,6 +19,8 @@ export interface Shot {
 	text: string;
 	/** Same-origin GET paths the page fetched while loading. */
 	requests: string[];
+	/** Failed same-origin responses and uncaught exceptions while loading. */
+	failures: string[];
 }
 
 export interface ImageDiff {
@@ -61,6 +63,11 @@ type CdpEvent =
 			params: { requestId: string; type?: string; request: { url: string; method: string } };
 	  }
 	| { method: "Network.loadingFinished" | "Network.loadingFailed"; params: { requestId: string } }
+	| { method: "Network.responseReceived"; params: { response: { url: string; status: number } } }
+	| {
+			method: "Runtime.exceptionThrown";
+			params: { exceptionDetails: { text: string; exception?: { description?: string } } };
+	  }
 	| { method: "Page.loadEventFired"; params: object };
 
 type CdpMessage =
@@ -126,6 +133,7 @@ export class Browser {
 			const send = <M extends keyof Commands>(method: M, params?: object) => this.#send(method, params, sessionId);
 			const origin = new URL(url).origin;
 			const requests = new Set<string>();
+			const failures = new Set<string>();
 			const inflight = new Set<string>();
 			let lastActivity = Date.now();
 			let loaded = false;
@@ -142,6 +150,14 @@ export class Browser {
 				} else if (event.method === "Network.loadingFinished" || event.method === "Network.loadingFailed") {
 					inflight.delete(event.params.requestId);
 					lastActivity = Date.now();
+				} else if (event.method === "Network.responseReceived") {
+					const { url, status } = event.params.response;
+					const target = URL.parse(url);
+					if (status >= 400 && target?.origin === origin) failures.add(`${status} ${target.pathname}`);
+				} else if (event.method === "Runtime.exceptionThrown") {
+					const { text, exception } = event.params.exceptionDetails;
+					// The first line only: the rest is a stack trace with this copy's own port in it.
+					failures.add((exception?.description ?? text).split("\n")[0]!);
 				} else if (event.method === "Page.loadEventFired") {
 					loaded = true;
 					lastActivity = Date.now();
@@ -168,7 +184,7 @@ export class Browser {
 				captureBeyondViewport: true,
 				clip: { x: 0, y: 0, width: viewport.width, height, scale: 1 },
 			});
-			return { png: shot.data, text: String(text.result.value), requests: [...requests] };
+			return { png: shot.data, text: String(text.result.value), requests: [...requests], failures: [...failures] };
 		});
 	}
 

@@ -54,6 +54,12 @@ describe("traceCauses", () => {
 		expect(causes).toEqual([{ pieces: [2, 5], changes: ["a"] }]);
 	});
 
+	test("never credits differences it was not asked about", async () => {
+		const causes: Cause[] = [];
+		await traceCauses(4, new Set(["a"]), async undone => new Set(undone.includes(2) ? ["a", "random"] : ["random"]), c => causes.push(c));
+		expect(causes).toEqual([{ pieces: [2], changes: ["a"] }]);
+	});
+
 	test("a single edit needs no runs", async () => {
 		const { causes, runs } = await traceModel(1, ["a"], () => []);
 		expect(causes).toEqual([{ pieces: [0], changes: ["a"] }]);

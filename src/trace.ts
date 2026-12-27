@@ -23,6 +23,12 @@ export async function traceCauses(
 	evaluate: Evaluate,
 	onCause: (cause: Cause) => void,
 ): Promise<void> {
+	/** Limited to `changes`, since a version can also differ in ways nobody asked about. */
+	async function judge(undone: number[]): Promise<Set<string> | undefined> {
+		const affected = await evaluate(undone);
+		return affected && new Set([...affected].filter(change => changes.has(change)));
+	}
+
 	/** `affected` is what undoing all of `pieces` alters. Returns the changes explained within them. */
 	async function explain(pieces: number[], affected: ReadonlySet<string> | undefined): Promise<Set<string>> {
 		if (affected?.size === 0) return new Set();
@@ -33,7 +39,7 @@ export async function traceCauses(
 		}
 		const middle = Math.ceil(pieces.length / 2);
 		const halves = [pieces.slice(0, middle), pieces.slice(middle)];
-		const found = await Promise.all(halves.map(async half => explain(half, await evaluate(half))));
+		const found = await Promise.all(halves.map(async half => explain(half, await judge(half))));
 		const explained = new Set(found.flatMap(set => [...set]));
 		const rest = [...(affected ?? [])].filter(change => !explained.has(change));
 		if (rest.length) {
@@ -49,7 +55,7 @@ export async function traceCauses(
 		for (let size = Math.floor(group.length / 2); size >= 1; size = Math.floor(size / 2)) {
 			for (let start = 0; start < group.length && group.length > 1; ) {
 				const without = [...group.slice(0, start), ...group.slice(start + size)];
-				const affected = without.length ? await evaluate(without) : undefined;
+				const affected = await judge(without);
 				if (affected && wanted.every(change => affected.has(change))) group = without;
 				else start += size;
 			}

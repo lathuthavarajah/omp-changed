@@ -22,6 +22,8 @@ const CONTROL_OFFSET_MS = 1100;
 /** Tracing gives up on narrowing further after this many versions of the app. */
 const MAX_TRIALS = 40;
 const TRIALS_AT_ONCE = 3;
+/** Extra runs of the new code, to find changes that vary on their own. */
+const REPEATS = 2;
 
 export interface PageItem {
 	kind: "page";
@@ -223,8 +225,10 @@ export class Comparison {
 			if (patch.pieceCount > 1) {
 				if (result.items.some(item => item.changed && item.kind === "page")) this.#browser = await Browser.launch();
 				// Undoing nothing: whatever still looks different varies on its own.
-				trace.trials++;
-				trace.unstable = [...((await this.#tryVersion(await patch.undo([]))) ?? [])];
+				const same = await patch.undo([]);
+				trace.trials += REPEATS;
+				const repeats = await Promise.all(Array.from({ length: REPEATS }, () => this.#tryVersion(same)));
+				trace.unstable = [...new Set(repeats.flatMap(altered => [...(altered ?? [])]))];
 				for (const change of trace.unstable) changes.delete(change);
 			}
 			const slots = Array.from({ length: TRIALS_AT_ONCE }, () => Promise.resolve());
@@ -264,7 +268,11 @@ export class Comparison {
 		}
 	}
 
-	/** Runs one version of the code. Returns the changes that look different in it, or undefined if it does not run. */
+	/**
+	 * Runs one version of the code. Returns the changes that look different in it, or
+	 * undefined if it does not run or fails in a way neither the old nor the new code does: undoing half
+	 * of a rename breaks the app, which says nothing about what caused a change.
+	 */
 	async #tryVersion(tree: string): Promise<Set<string> | undefined> {
 		const { config } = this;
 		let copy: AppCopy | undefined;
@@ -280,6 +288,8 @@ export class Comparison {
 					const browser = this.#browser;
 					if (!browser) throw new Error("Comparison stopped");
 					const shot = await browser.shoot(copy.url + item.path, config);
+					const known = [...evidence.before.failures, ...evidence.after.failures];
+					if (shot.failures.some(failure => !known.includes(failure))) return undefined;
 					const { boxes, ignored } = evidence.item.diff;
 					const different = await browser.alteredBoxes(evidence.after.png, shot.png, boxes, ignored);
 					const text = diffText(
@@ -294,6 +304,7 @@ export class Comparison {
 					];
 				} else {
 					const response = await get(copy.url + item.path, config.headers);
+					if (![evidence.before.status, evidence.item.after.status].includes(response.status)) return undefined;
 					const { changes } = diffResponses(evidence.before, evidence.controls, response, config.ignore);
 					const key = (change: Change) => `${change.kind} ${change.path} ${change.after}`;
 					same = stillListed(evidence.item.diff.changes.map(key), changes.map(key));

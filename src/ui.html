@@ -17,6 +17,12 @@
 	--same: light-dark(#2f6b45, #7fc79a);
 	--before: light-dark(#a3262a, #ff8f8f);
 	--after: light-dark(#1f6b3a, #7fd49b);
+	--c1: light-dark(#7048e8, #b197fc);
+	--c2: light-dark(#0b7285, #66d9e8);
+	--c3: light-dark(#c2255c, #faa2c1);
+	--c4: light-dark(#5c940d, #c0eb75);
+	--c5: light-dark(#1864ab, #74c0fc);
+	--c6: light-dark(#946200, #ffe066);
 	--mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 * { box-sizing: border-box; }
@@ -54,7 +60,7 @@ figcaption { margin-bottom: 6px; font-weight: 600; }
 .canvas img { display: block; width: 100%; }
 .box { position: absolute; border: 2px solid #e8590c; background: rgb(232 89 12 / .12); border-radius: 3px; }
 .box.ignored { border: 1px dashed #868e96; background: rgb(134 142 150 / .15); }
-.box span { position: absolute; left: -2px; bottom: 100%; background: #e8590c; color: #fff; font: 700 10px/1.5 system-ui, sans-serif; padding: 0 5px; border-radius: 3px 3px 0 0; }
+.box span { position: absolute; left: -2px; bottom: 100%; background: #e8590c; color: #fff; font: 700 9px/14px system-ui, sans-serif; padding: 0 4px; border-radius: 3px 3px 0 0; white-space: nowrap; }
 .box.flip span { bottom: auto; top: 0; left: 0; border-radius: 0 0 3px 0; }
 .plain .box { display: none; }
 table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); }
@@ -65,6 +71,17 @@ td.before, .gone { color: var(--before); }
 td.after, .new { color: var(--after); }
 pre { margin: 0; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font: 12px/1.5 var(--mono); overflow: auto; max-height: 480px; white-space: pre-wrap; overflow-wrap: anywhere; }
 ul { margin: 0; padding-left: 18px; }
+.chip { display: inline-block; min-width: 18px; padding: 0 5px; border: 0; border-radius: 9px; background: var(--cause); color: var(--panel); font: 700 11px/18px system-ui, sans-serif; text-align: center; vertical-align: middle; }
+.box .chip { margin-left: 3px; min-width: 12px; padding: 0 3px; font-size: 9px; line-height: 12px; vertical-align: 0; }
+.cause { margin: 0 0 16px; border: 1px solid var(--line); border-left: 4px solid var(--cause, var(--line)); border-radius: 6px; background: var(--panel); overflow: hidden; scroll-margin-top: 12px; }
+.cause > p { margin: 0; padding: 8px 12px; }
+.file { padding: 5px 12px; border-top: 1px solid var(--line); color: var(--muted); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.code { border-top: 1px solid var(--line); overflow-x: auto; padding: 4px 0; font: 12px/1.6 var(--mono); }
+.code > div { display: grid; grid-template-columns: 56px 16px 1fr; min-width: max-content; white-space: pre; border-left: 4px solid transparent; }
+.code .num { color: var(--muted); text-align: right; padding-right: 10px; user-select: none; }
+.code .context { color: var(--muted); }
+.code .other { opacity: .55; }
+.code .hit { border-left-color: var(--cause); background: color-mix(in srgb, var(--cause) 16%, transparent); }
 #notice { padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--changed-bg); }
 #notice:empty { display: none; }
 .top { display: contents; }
@@ -96,7 +113,12 @@ function el(tag, props = {}, ...children) {
 	for (const [key, value] of Object.entries(props)) {
 		if (key === "class") node.className = value;
 		else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-		else if (key === "style") Object.assign(node.style, value);
+		else if (key === "style") {
+			for (const [name, setting] of Object.entries(value)) {
+				if (name.startsWith("--")) node.style.setProperty(name, setting);
+				else node.style[name] = setting;
+			}
+		}
 		else node.setAttribute(key, value);
 	}
 	node.append(...children.filter(child => child !== undefined && child !== null));
@@ -107,6 +129,12 @@ let state = {};
 let selected;
 let highlight = true;
 let fullPage = false;
+let wholeDiff = false;
+/** The code diff of the comparison that finished at `diffOf`. */
+let diff = [];
+let diffOf;
+/** Unsent notes by check, so a refresh never eats what is being typed. */
+const drafts = {};
 let last = "";
 
 async function refresh() {
@@ -115,6 +143,10 @@ async function refresh() {
 		if (text !== last) {
 			last = text;
 			state = JSON.parse(text);
+			if (state.result && state.result.finishedAt !== diffOf) {
+				diff = await (await fetch("diff")).json();
+				diffOf = state.result.finishedAt;
+			}
 			render();
 		}
 	} catch {
@@ -134,6 +166,8 @@ async function post(action, body = {}) {
 }
 
 function render() {
+	const typing = document.activeElement?.id === "note" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+	const scroll = $("detail").scrollTop;
 	const { result, step, error, notice, project } = state;
 	document.title = `${project}: ${step ? "comparing" : result ? result.headline : "changed"}`;
 	$("headline").textContent = step ?? (error ? "Comparison failed" : result?.headline ?? "Nothing to review");
@@ -150,6 +184,17 @@ function render() {
 	}
 	renderList(result);
 	renderDetail(result, error, step);
+	$("detail").scrollTop = scroll;
+	if (typing && $("note")) {
+		$("note").focus({ preventScroll: true });
+		$("note").setSelectionRange(...typing);
+	}
+}
+
+function select(id) {
+	selected = id;
+	render();
+	$("detail").scrollTop = 0;
 }
 
 function renderList(result) {
@@ -163,7 +208,7 @@ function renderList(result) {
 			...rows.map(item =>
 				el(
 					"button",
-					{ "aria-current": String(item.id === selected), title: item.path, onclick: () => { selected = item.id; render(); } },
+					{ "aria-current": String(item.id === selected), title: item.path, onclick: () => select(item.id) },
 					el("span", { class: "path" }, item.path),
 					badge(item.changed),
 				),
@@ -188,18 +233,85 @@ function renderDetail(result, error, step) {
 	const item = result?.items.find(candidate => candidate.id === selected);
 	if (!item) return detail.replaceChildren(el("p", { class: "muted" }, step ? "Results appear here." : "Ask omp for a change, then compare."));
 	const title = el("div", { class: "title" }, el("h2", {}, item.kind === "api" ? `GET ${item.path}` : item.path), badge(item.changed));
-	detail.replaceChildren(title, item.changed ? rejectBar(item.id) : "", ...(item.kind === "page" ? pageDetail(item, result) : apiDetail(item)));
+	detail.replaceChildren(title, item.changed ? rejectBar(item.id) : "", ...(item.kind === "page" ? pageDetail(item, result) : apiDetail(item, result)));
 }
 
 function rejectBar(id) {
-	const note = el("input", { type: "text", placeholder: "Optional: what should it be?", "aria-label": "Note for the agent" });
+	const note = el("input", { type: "text", id: "note", value: drafts[id] ?? "", oninput: event => { drafts[id] = event.target.value; }, placeholder: "Optional: what should it be?", "aria-label": "Note for the agent" });
 	const send = async event => {
 		event.preventDefault();
 		button.disabled = true;
-		if (!(await post("reject", { id, note: note.value }))) button.disabled = false;
+		if (await post("reject", { id, note: note.value })) delete drafts[id];
+		else button.disabled = false;
 	};
 	const button = el("button", { class: "wrong", type: "submit" }, "Looks wrong");
 	return el("form", { class: "bar", onsubmit: send }, note, button);
+}
+
+/** Positions in `trace.causes` of the edits behind one change. */
+const causesOf = (trace, id) => (trace?.causes ?? []).flatMap((cause, index) => (cause.changes.includes(id) ? [index] : []));
+const colorOf = index => `var(--c${(index % 6) + 1})`;
+
+function chips(trace, id) {
+	return causesOf(trace, id).map(index =>
+		el("button", {
+			class: "chip",
+			style: { "--cause": colorOf(index) },
+			title: "Show the code behind this",
+			onclick: () => {
+				if (wholeDiff) { wholeDiff = false; render(); }
+				$(`cause-${index}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+			},
+		}, String(index + 1)));
+}
+
+/** The edits behind `item`, coloured to match its boxes and rows. */
+function codeDetail(item, ids, trace) {
+	if (!trace) return [];
+	const relevant = trace.causes.map((cause, index) => ({ ...cause, index })).filter(cause => cause.changes.some(id => ids.includes(id)));
+	const out = [el("h3", { id: "code" }, "Code behind these changes")];
+	if (trace.status === "running") out.push(el("p", { class: "muted", role: "status" }, `Undoing edits one group at a time to see what goes away. ${trace.trials} version${trace.trials === 1 ? "" : "s"} tried.`));
+	if (trace.status === "failed") out.push(el("p", { class: "muted" }, `Could not finish: ${trace.error}`));
+	const unstable = ids.filter(id => trace.unstable.includes(id)).length;
+	if (unstable) out.push(el("p", { class: "muted" }, `${unstable} of these changes come${unstable === 1 ? "s" : ""} out differently each time the new code runs, so no edit can be singled out. Check for random or unsorted results.`));
+	if (trace.limited) out.push(el("p", { class: "muted" }, "This is a large edit, so some groups may include lines that do not matter."));
+	if (relevant.length) {
+		const toggle = el("input", { type: "checkbox", onchange: event => { wholeDiff = event.target.checked; render(); } });
+		toggle.checked = wholeDiff;
+		out.push(el("div", { class: "bar" }, el("label", {}, toggle, " Whole diff")));
+	}
+	const owner = new Map(relevant.flatMap(cause => cause.pieces.map(piece => [piece, cause.index])));
+	if (wholeDiff && relevant.length) {
+		out.push(el("div", { class: "cause" }, ...diff.flatMap(file => fileView(file, file.hunks, owner))));
+		return out;
+	}
+	for (const cause of relevant) {
+		const count = cause.changes.filter(id => ids.includes(id)).length;
+		const own = new Map(cause.pieces.map(piece => [piece, cause.index]));
+		out.push(el("div", { class: "cause", id: `cause-${cause.index}`, style: { "--cause": colorOf(cause.index) } },
+			el("p", {}, el("span", { class: "chip" }, String(cause.index + 1)),
+				` Undoing ${cause.pieces.length === 1 ? "this edit" : `these ${cause.pieces.length} edits together`} removes ${count} of the ${ids.length} change${ids.length === 1 ? "" : "s"} here.`),
+			...diff.flatMap(file => {
+				const hunks = file.hunks.filter(lines => lines.some(line => own.has(line.piece)));
+				return hunks.length || own.has(file.piece) ? fileView(file, hunks, own) : [];
+			})));
+	}
+	return out;
+}
+
+/** `owner` maps pieces to the cause that colours them. Other edits are dimmed. */
+function fileView(file, hunks, owner) {
+	return [
+		el("div", { class: "file" }, file.whole ? `${file.path} (${file.whole} file)` : file.path),
+		...hunks.map(lines => el("div", { class: "code" },
+			...lines.slice(0, 300).map(line => {
+				const cause = owner.get(line.piece);
+				const kind = line.kind === " " ? "context" : line.kind === "+" ? "new" : "gone";
+				return el("div", { class: `${kind}${cause !== undefined ? " hit" : line.kind === " " ? "" : " other"}`, style: cause !== undefined ? { "--cause": colorOf(cause) } : {} },
+					el("span", { class: "num" }, String(line.number)), el("span", {}, line.kind), el("span", {}, line.text));
+			}),
+			lines.length > 300 ? el("div", { class: "context" }, `${lines.length - 300} more lines`) : undefined)),
+	];
 }
 
 function pageDetail(item, result) {
@@ -207,7 +319,7 @@ function pageDetail(item, result) {
 	const region = fullPage ? { x: 0, y: 0, width, height } : item.diff.region;
 	const overlay = () => [
 		...ignored.map(box => el("div", { class: "box ignored", style: place(box), title: "Ignored: also differs between two runs of the old code" })),
-		...boxes.map(box => el("div", { class: `box${box.y < 24 ? " flip" : ""}`, style: place(box) }, el("span", {}, "CHANGED"))),
+		...boxes.map((box, i) => el("div", { class: `box${box.y < 24 ? " flip" : ""}`, style: place(box) }, el("span", {}, "CHANGED", ...chips(result.trace, `${item.id}#box:${i}`)))),
 	];
 	const place = box => ({
 		left: `${(box.x / width) * 100}%`,
@@ -240,29 +352,32 @@ function pageDetail(item, result) {
 	const causes = result.items.filter(other => other.kind === "api" && other.changed && item.requests.includes(other.path));
 	if (item.changed && causes.length) {
 		out.push(el("div", { class: "bar" }, el("span", {}, "This page loads responses that also changed:"),
-			...causes.map(cause => el("button", { onclick: () => { selected = cause.id; render(); } }, `GET ${cause.path}`))));
+			...causes.map(cause => el("button", { onclick: () => select(cause.id) }, `GET ${cause.path}`))));
 	}
 	out.push(shots);
 	if (item.textRemoved.length + item.textAdded.length) {
 		out.push(el("h3", {}, "Text on the page"), el("ul", {},
-			...item.textRemoved.slice(0, 50).map(line => el("li", { class: "gone" }, `Gone: ${line}`)),
-			...item.textAdded.slice(0, 50).map(line => el("li", { class: "new" }, `New: ${line}`))));
+			...item.textRemoved.slice(0, 50).map((line, i) => el("li", { class: "gone" }, `Gone: ${line} `, ...chips(result.trace, `${item.id}#gone:${i}`))),
+			...item.textAdded.slice(0, 50).map((line, i) => el("li", { class: "new" }, `New: ${line} `, ...chips(result.trace, `${item.id}#new:${i}`)))));
 	}
 	if (ignored.length) out.push(el("p", { class: "muted" }, `${ignored.length} area${ignored.length === 1 ? "" : "s"} ignored (dashed): they differ between two runs of the old code too.`));
+	const ids = [...boxes.map((_, i) => `${item.id}#box:${i}`), ...item.textRemoved.map((_, i) => `${item.id}#gone:${i}`), ...item.textAdded.map((_, i) => `${item.id}#new:${i}`)];
+	if (item.changed) out.push(...codeDetail(item, ids, result.trace));
 	return out;
 }
 
-function apiDetail(item) {
+function apiDetail(item, result) {
 	const { changes, ignored } = item.diff;
 	const out = [];
 	if (changes.length) {
 		out.push(el("table", {},
 			el("thead", {}, el("tr", {}, el("th", {}, "What"), el("th", {}, "Before"), el("th", {}, "After"))),
-			el("tbody", {}, ...changes.slice(0, 200).map(change =>
-				el("tr", {}, el("td", {}, change.path), el("td", { class: "before" }, change.before), el("td", { class: "after" }, change.after))))));
+			el("tbody", {}, ...changes.slice(0, 200).map((change, i) =>
+				el("tr", {}, el("td", {}, `${change.path} `, ...chips(result.trace, `${item.id}#row:${i}`)), el("td", { class: "before" }, change.before), el("td", { class: "after" }, change.after))))));
 		if (changes.length > 200) out.push(el("p", { class: "muted" }, `${changes.length - 200} more not shown.`));
 	}
 	if (ignored.length) out.push(el("p", { class: "muted" }, `Ignored, because runs of the old code differ here too or .changed.json says so: ${ignored.join(", ")}`));
+	if (item.changed) out.push(...codeDetail(item, changes.map((_, i) => `${item.id}#row:${i}`), result.trace));
 	out.push(el("h3", {}, "Full responses"), el("div", { class: "shots" }, ...["before", "after"].map(side =>
 		el("figure", {}, el("figcaption", {}, `${side === "before" ? "Before" : "After"}: ${item[side].status || "failed"}, ${item[side].ms} ms`), el("pre", {}, pretty(item[side].body))))));
 	return out;
