@@ -1,6 +1,6 @@
 # omp-changed
 
-Shows what an agent's edits actually changed in your running app. It runs the old and new versions side by side, compares screenshots of your pages and the JSON your API returns, and marks each one **CHANGED** or **SAME**. If something looks wrong, one click sends it back to [omp](https://github.com/can1357/oh-my-pi) to fix.
+Shows what an agent's edits actually changed in your running app. It runs the old and new versions side by side, compares screenshots of your pages and the JSON your API returns, and marks each one **CHANGED** or **SAME**. It then colours your diff to show which lines caused which change. If something looks wrong, one click sends it back to [omp](https://github.com/can1357/oh-my-pi) to fix.
 
 ## Install
 
@@ -64,11 +64,20 @@ The agent also gets a `compare_behavior` tool, so it can check its own work.
 3. Whatever differs between the old copies is noise, such as timestamps, and is ignored.
 4. Copies are removed when you compare again, accept, stop, or quit omp. Anything left by a crash is removed on the next run.
 
+### Finding the code behind a change
+
+After a comparison, the plugin undoes parts of your edit, runs the app again, and sees which changes go away. It works in any language because it only looks at the running app.
+
+- It undoes half of the edits at a time, so edits with no visible effect are ruled out together. The run stops after about 40 versions of the app.
+- Edits that only work together, such as a function renamed in two files, are reported as one group.
+- Changes that come out differently each time the new code runs are marked as such and not blamed on any line.
+- The results are usable straight away. Numbers appear on the changes as their causes are found, and **Looks wrong** includes the lines found so far.
+
 ## Limits
 
 - **Commands in `.changed.json` run on your machine.** Read the file before using this in a repo you don't trust.
 - Only GET requests are compared.
-- Copies share everything except files, port and database. An app that sends email or calls a paid API on startup does so in all four copies.
+- Copies share everything except files, port and database. An app that sends email or calls a paid API on startup does so in every copy, including the ones started to find causes.
 - A frontend with a hardcoded API address, such as `localhost:8080`, talks to your dev server and not to its own copy.
 - Pages are captured logged out, as they first load, up to 8000 pixels tall.
 - A value that varies between runs can still look like a change if all three old copies happen to agree. Latency figures often do this. List them in `ignore` for responses and `hide` for pages.
