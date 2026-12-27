@@ -77,6 +77,9 @@ type CdpMessage =
 const MAX_PAGE_HEIGHT = 8000;
 const QUIET_MS = 500;
 const SETTLE_LIMIT_MS = 10_000;
+const COMMAND_TIMEOUT_MS = 15_000;
+
+class ChromeTimeout extends Error {}
 
 /**
  * Script that ends animations immediately and blanks the `hide` selectors without moving anything.
@@ -116,6 +119,10 @@ export class Browser {
 			"--no-default-browser-check",
 			"--hide-scrollbars",
 			"--force-color-profile=srgb",
+			// Pages load side by side, and Chrome may stop drawing the ones it considers hidden.
+			"--disable-renderer-backgrounding",
+			"--disable-backgrounding-occluded-windows",
+			"--disable-background-timer-throttling",
 			"about:blank",
 		]);
 		const browser = new Browser(child, profile);
@@ -128,7 +135,17 @@ export class Browser {
 		}
 	}
 
-	async shoot(url: string, { viewport, hide }: Pick<Config, "viewport" | "hide">): Promise<Shot> {
+	async shoot(url: string, options: Pick<Config, "viewport" | "hide">): Promise<Shot> {
+		try {
+			return await this.#shootOnce(url, options);
+		} catch (error) {
+			// Rarely, Chrome never answers a screenshot request. A fresh tab works.
+			if (!(error instanceof ChromeTimeout)) throw error;
+			return this.#shootOnce(url, options);
+		}
+	}
+
+	async #shootOnce(url: string, { viewport, hide }: Pick<Config, "viewport" | "hide">): Promise<Shot> {
 		return this.#withPage(async (sessionId, listen) => {
 			const send = <M extends keyof Commands>(method: M, params?: object) => this.#send(method, params, sessionId);
 			const origin = new URL(url).origin;
@@ -279,8 +296,12 @@ export class Browser {
 		const id = this.#nextId++;
 		const { promise, resolve, reject } = Promise.withResolvers<Commands[M]>();
 		this.#pending.set(id, { resolve: value => resolve(value as Commands[M]), reject });
+		const timer = setTimeout(() => {
+			this.#pending.delete(id);
+			reject(new ChromeTimeout(`Chrome did not answer ${method} within ${COMMAND_TIMEOUT_MS / 1000} seconds`));
+		}, COMMAND_TIMEOUT_MS);
 		this.#ws.send(JSON.stringify({ id, method, params, sessionId }));
-		return promise;
+		return promise.finally(() => clearTimeout(timer));
 	}
 
 	/** Each page gets its own browser context, so cookies and storage never leak between copies. */
