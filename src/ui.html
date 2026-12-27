@@ -172,7 +172,7 @@ function render() {
 	document.title = `${project}: ${step ? "comparing" : result ? result.headline : "changed"}`;
 	$("headline").textContent = step ?? (error ? "Comparison failed" : result?.headline ?? "Nothing to review");
 	$("sub").textContent = result
-		? `${project} · before: ${result.before.label}, ${new Date(result.before.takenAt).toLocaleString()} · ${result.files.length} file${result.files.length === 1 ? "" : "s"} edited`
+		? `${project} · before: ${result.before.label}, ${new Date(result.before.takenAt).toLocaleString()} · ${result.edited} file${result.edited === 1 ? "" : "s"} edited`
 		: project;
 	$("notice").textContent = notice ?? "";
 	$("rerun").disabled = Boolean(step);

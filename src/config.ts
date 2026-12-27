@@ -14,10 +14,6 @@ export interface Config {
 	ready: string;
 	/** Local Postgres database cloned for each copy; the clone's URL is passed in `env`. */
 	database?: { url: string; env: string };
-	/** Gitignored paths symlinked into each copy, e.g. `node_modules`. */
-	link: string[];
-	/** Gitignored paths copied into each copy, e.g. a SQLite file. */
-	copy: string[];
 	pages: string[];
 	/** GET endpoints to compare, on top of the ones the pages call. */
 	requests: string[];
@@ -66,8 +62,6 @@ export function parseConfig(raw: string): Config {
 		env: c.env ?? {},
 		ready: c.ready ?? "/",
 		database: c.database,
-		link: c.link ?? [],
-		copy: c.copy ?? [],
 		pages,
 		requests,
 		headers: c.headers ?? {},

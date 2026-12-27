@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { $ } from "bun";
 import { Patch } from "../src/patch";
-import { run } from "../src/run";
 import { type Cause, traceCauses } from "../src/trace";
 
 /** Traces against a model of the app: given the undone pieces, which changes remain, or undefined if it breaks. */
@@ -68,69 +68,76 @@ describe("traceCauses", () => {
 });
 
 describe("Patch", () => {
-	let root = "";
-	const git = (...args: string[]) => run("git", args, { cwd: root });
-	const commit = async () => {
-		await git("add", "-A");
-		await git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty");
-		return (await git("rev-parse", "HEAD")).trim();
+	let tmp = "";
+	const at = (...parts: string[]) => path.join(tmp, ...parts);
+	const commit = async (dir: string) => {
+		await $`git add -A && git -c user.name=t -c user.email=t@t commit -qm x`.cwd(dir).quiet();
+		return (await $`git rev-parse HEAD`.cwd(dir).text()).trim();
 	};
-	const write = (path: string, content: string | Uint8Array) => Bun.write(join(root, path), content);
-	const show = (tree: string, path: string) => run("git", ["show", `${tree}:${path}`], { cwd: root, encoding: "latin1" });
+	/** Contents of every file in `dir`, byte for byte; links are shown by target. */
+	const contents = async (dir: string) => {
+		const files: Record<string, string> = {};
+		for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+			if (entry.name === ".git") continue;
+			const file = path.join(dir, entry.name);
+			files[entry.name] = entry.isSymbolicLink() ? `-> ${await fs.readlink(file)}` : await fs.readFile(file, "latin1");
+		}
+		return files;
+	};
 
 	beforeAll(async () => {
-		root = await mkdtemp(join(tmpdir(), "omp-changed-test-"));
-		await git("init", "-q");
+		tmp = await fs.mkdtemp(path.join(os.tmpdir(), "omp-changed-test-"));
 	});
-	afterAll(() => rm(root, { recursive: true, force: true }));
+	afterAll(() => fs.rm(tmp, { recursive: true, force: true }));
 
 	test("undoes any subset of edits exactly", async () => {
+		const old = at("old");
+		await fs.mkdir(old);
+		await $`git init -q`.cwd(old);
 		const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
-		const old = `${lines.join("\n")}\n`;
-		await write("edit.txt", old);
-		await write("gone.txt", "bye\n");
-		await write("latin.txt", new Uint8Array([0x61, 0x0a, 0xe9, 0x0a]));
-		await write("sp ace é.txt", "one\n");
-		await write("eof.txt", "end\n");
-		const before = await commit();
+		await Bun.write(at("old/edit.txt"), `${lines.join("\n")}\n`);
+		await Bun.write(at("old/gone.txt"), "bye\n");
+		await Bun.write(at("old/latin.txt"), new Uint8Array([0x61, 0x0a, 0xe9, 0x0a]));
+		await Bun.write(at("old/moved.txt"), "same content, long enough to be seen as a rename\n");
+		await Bun.write(at("old/becomes-link.txt"), "file\n");
+		await Bun.write(at("old/eof.txt"), "end\n");
+		const before = await commit(old);
 
 		// Two edits close enough to share a diff hunk, a pure insertion and a pure deletion.
+		const repo = at("new");
+		await fs.cp(old, repo, { recursive: true });
 		const edited = ["top", ...lines];
 		edited[3] = "THREE";
 		edited[5] = "FIVE";
 		edited.splice(11, 1);
-		await write("edit.txt", `${edited.join("\n")}\n`);
-		await rm(join(root, "gone.txt"));
-		await write("latin.txt", new Uint8Array([0x62, 0x0a, 0xe9, 0x0a]));
-		await write("sp ace é.txt", "two\n");
-		await write("eof.txt", "end");
-		await write("new.txt", "hi\n");
-		await write(".changed.json", "{}");
-		const after = await commit();
+		await Bun.write(at("new/edit.txt"), `${edited.join("\n")}\n`);
+		await fs.rm(at("new/gone.txt"));
+		await Bun.write(at("new/latin.txt"), new Uint8Array([0x62, 0x0a, 0xe9, 0x0a]));
+		await fs.rename(at("new/moved.txt"), at("new/sp ace é.txt"));
+		await fs.rm(at("new/becomes-link.txt"));
+		await fs.symlink("edit.txt", at("new/becomes-link.txt"));
+		await Bun.write(at("new/eof.txt"), "end");
+		await Bun.write(at("new/added.bin"), new Uint8Array([0, 1, 2]));
+		const after = await commit(repo);
 
-		const patch = await Patch.between(root, before, after);
-		expect(patch.files.map(f => f.path).sort()).toEqual(
-			["edit.txt", "eof.txt", "gone.txt", "latin.txt", "new.txt", "sp ace é.txt"].sort(),
-		);
-		const piecesOf = (path: string) => {
-			const file = patch.files.find(f => f.path === path)!;
-			return [...new Set([file.piece, ...file.hunks.flat().map(l => l.piece)].filter(p => p !== undefined))];
+		const patch = await Patch.between(repo, before, after);
+		let copies = 0;
+		const undo = async (pieces: number[]) => {
+			const dir = at(`copy-${copies++}`);
+			await fs.cp(repo, dir, { recursive: true, verbatimSymlinks: true });
+			await patch.undo(pieces, dir, old);
+			return contents(dir);
 		};
-		const edits = piecesOf("edit.txt");
+		expect(await undo([...Array(patch.pieceCount).keys()])).toEqual(await contents(old));
+		expect(await undo([])).toEqual(await contents(repo));
+
+		const file = patch.files.find(f => f.path === "edit.txt")!;
+		const edits = [...new Set(file.hunks.flat().flatMap(line => line.piece ?? []))];
 		expect(edits).toHaveLength(4);
-
-		const all = [...Array(patch.pieceCount).keys()];
-		const everything = await patch.undo(all);
-		for (const path of ["edit.txt", "gone.txt", "latin.txt", "sp ace é.txt", "eof.txt"]) {
-			expect(await show(everything, path)).toBe(await show(before, path));
-		}
-		expect(await git("ls-tree", "--name-only", everything)).not.toContain("new.txt");
-		expect(await patch.undo([])).toBe((await git("rev-parse", `${after}^{tree}`)).trim());
-
-		const withoutFive = await patch.undo([edits[2]!]);
-		expect(await show(withoutFive, "edit.txt")).toBe(`${edited.join("\n")}\n`.replace("FIVE", "line 5"));
-		const withoutEnds = await patch.undo([edits[0]!, edits[3]!]);
-		expect(await show(withoutEnds, "edit.txt")).toBe(old.replace("line 3", "THREE").replace("line 5", "FIVE"));
-		expect(await git("status", "--porcelain")).toBe("");
+		const text = `${edited.join("\n")}\n`;
+		expect((await undo([edits[2]!]))["edit.txt"]).toBe(text.replace("FIVE", "line 5"));
+		expect((await undo([edits[0]!, edits[3]!]))["edit.txt"]).toBe(
+			`${lines.join("\n")}\n`.replace("line 3", "THREE").replace("line 5", "FIVE"),
+		);
 	});
 });

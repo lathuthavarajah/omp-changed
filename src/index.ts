@@ -1,11 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
+import { openPath } from "@oh-my-pi/pi-coding-agent/utils/open";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { Comparison, type Result } from "./compare";
 import { CONFIG_FILE, loadConfig } from "./config";
 import { describeRejection, describeResult, headline } from "./report";
 import { startServer, type UiServer } from "./server";
-import { headSnapshot, repoRoot, type Snapshot, takeSnapshot } from "./snapshot";
+import { headSnapshot, type Snapshot, takeSnapshot } from "./snapshot";
 
 const USAGE = "Usage: /changed [accept | reset | stop]";
 
@@ -31,7 +33,7 @@ export default function changed(pi: ExtensionAPI) {
 			notice = undefined;
 			step = "Reading config";
 			try {
-				const root = await repoRoot(ctx.cwd);
+				const root = await getRepoRoot(ctx.cwd);
 				const config = await loadConfig(root);
 				await comparison?.stop();
 				const before = baseline ?? (await headSnapshot(root));
@@ -70,7 +72,7 @@ export default function changed(pi: ExtensionAPI) {
 	async function accept(ctx: ExtensionContext): Promise<void> {
 		if (running) throw new Error("Wait for the comparison to finish");
 		if (!result || result.startError) throw new Error("There is no working comparison to accept");
-		const now = await takeSnapshot(await repoRoot(ctx.cwd), "now");
+		const now = await takeSnapshot(await getRepoRoot(ctx.cwd), "now");
 		baseline = { ...result.after, label: "last accepted version" };
 		// Edits made since the comparison were never reviewed, so they must stay in the next one.
 		accepted = now.tree === result.after.tree;
@@ -103,7 +105,7 @@ export default function changed(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (ctx.agent.kind !== "main" || event.reason === "revive") return;
 		if (baseline && !accepted) return;
-		const root = await repoRoot(ctx.cwd).catch(() => undefined);
+		const root = await getRepoRoot(ctx.cwd).catch(() => undefined);
 		if (!root || !existsSync(join(root, CONFIG_FILE))) return;
 		try {
 			baseline = await takeSnapshot(root, "before your prompt");
@@ -115,7 +117,7 @@ export default function changed(pi: ExtensionAPI) {
 
 	pi.on("agent_end", async (event, ctx) => {
 		if (ctx.agent.kind !== "main" || event.willContinue || event.awaitingAsyncWork || running) return;
-		const root = await repoRoot(ctx.cwd).catch(() => undefined);
+		const root = await getRepoRoot(ctx.cwd).catch(() => undefined);
 		if (!root || !existsSync(join(root, CONFIG_FILE))) return;
 		if (!rerunAfterFix && !(await loadConfig(root).catch(() => undefined))?.auto) return;
 		rerunAfterFix = false;
@@ -136,7 +138,7 @@ export default function changed(pi: ExtensionAPI) {
 					await accept(ctx);
 					ctx.ui.notify("Accepted", "info");
 				} else if (action === "reset") {
-					baseline = await takeSnapshot(await repoRoot(ctx.cwd), "manual reset");
+					baseline = await takeSnapshot(await getRepoRoot(ctx.cwd), "manual reset");
 					accepted = false;
 					ctx.ui.notify('"Before" is now the current code', "info");
 				} else if (action === "stop") {
@@ -147,11 +149,11 @@ export default function changed(pi: ExtensionAPI) {
 				} else if (action) {
 					ctx.ui.notify(USAGE, "warning");
 				} else {
-					await loadConfig(await repoRoot(ctx.cwd));
+					await loadConfig(await getRepoRoot(ctx.cwd));
 					const url = openUi(ctx);
 					compareInBackground(ctx);
 					ctx.ui.notify(`Comparing: ${url}`, "info");
-					if (ctx.mode === "tui") await pi.exec(process.platform === "darwin" ? "open" : "xdg-open", [url]);
+					if (ctx.mode === "tui") openPath(url);
 				}
 			} catch (cause) {
 				ctx.ui.notify(cause instanceof Error ? cause.message : String(cause), "error");

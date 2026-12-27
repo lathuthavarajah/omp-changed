@@ -1,10 +1,11 @@
 import { Browser, type Shot } from "./browser";
 import type { Config } from "./config";
-import { AppCopy, DatabaseTemplate, removeStale, StartError } from "./copies";
+import { AppCopy, StartError } from "./copies";
+import { DatabaseTemplate } from "./database";
 import { type ApiDiff, type ApiResponse, type Change, diffResponses } from "./diff";
 import type { ImageDiff } from "./image-diff";
 import { type DiffFile, Patch } from "./patch";
-import { changedFiles, type Snapshot } from "./snapshot";
+import type { Snapshot } from "./snapshot";
 import { type Cause, traceCauses } from "./trace";
 
 /**
@@ -71,7 +72,6 @@ type Evidence =
 export interface Result {
 	before: Snapshot;
 	after: Snapshot;
-	files: string[];
 	diff: DiffFile[];
 	trace?: Trace;
 	items: Item[];
@@ -86,6 +86,8 @@ export class Comparison {
 	#copies: AppCopy[] = [];
 	#template: DatabaseTemplate | undefined;
 	#patch: Patch | undefined;
+	/** The running old version, whose files are used to undo edits. */
+	#old: AppCopy | undefined;
 	#evidence: Evidence[] = [];
 	#browser: Browser | undefined;
 	#stopped = false;
@@ -116,7 +118,7 @@ export class Comparison {
 		await template?.drop();
 	}
 
-	/** Synchronous, for process exit. Folders and databases are left for `removeStale`. */
+	/** Synchronous, for process exit. Folders and databases are left behind. */
 	killNow(): void {
 		for (const copy of this.#copies) copy.killNow();
 	}
@@ -128,7 +130,6 @@ export class Comparison {
 		const result: Result = {
 			before,
 			after,
-			files: await changedFiles(root, before.commit, after.commit),
 			diff: patch.files,
 			items: [],
 			urls: { before: "", after: "" },
@@ -136,9 +137,9 @@ export class Comparison {
 		};
 
 		this.#step("Copying code and data");
-		await removeStale(config.database?.url);
 		if (config.database) this.#template = await DatabaseTemplate.create(config.database.url);
 		const old = await this.#prepare("before", before.commit);
+		this.#old = old;
 		const controls: AppCopy[] = [];
 		for (let i = 0; i < CONTROLS; i++) controls.push(await this.#prepare("control", before.commit));
 		const fresh = await this.#prepare("after", after.commit);
@@ -221,9 +222,8 @@ export class Comparison {
 			if (patch.pieceCount > 1) {
 				if (result.items.some(item => item.changed && item.kind === "page")) this.#browser = await Browser.launch();
 				// Undoing nothing: whatever still looks different varies on its own.
-				const same = await patch.undo([]);
 				trace.trials += REPEATS;
-				const repeats = await Promise.all(Array.from({ length: REPEATS }, () => this.#tryVersion(same)));
+				const repeats = await Promise.all(Array.from({ length: REPEATS }, () => this.#tryVersion(result, [])));
 				trace.unstable = [...new Set(repeats.flatMap(altered => [...(altered ?? [])]))];
 				for (const change of trace.unstable) changes.delete(change);
 			}
@@ -243,7 +243,7 @@ export class Comparison {
 					}
 					trace.trials++;
 					const slot = turn++ % TRIALS_AT_ONCE;
-					const trial = slots[slot]!.then(async () => this.#tryVersion(await patch.undo(undone)));
+					const trial = slots[slot]!.then(() => this.#tryVersion(result, undone));
 					slots[slot] = trial.then(
 						() => {},
 						() => {},
@@ -265,15 +265,16 @@ export class Comparison {
 	}
 
 	/**
-	 * Runs one version of the code. Returns the changes that look different in it, or
+	 * Runs the new code with some pieces undone. Returns the changes that look different in it, or
 	 * undefined if it does not run or fails in a way neither the old nor the new code does: undoing half
 	 * of a rename breaks the app, which says nothing about what caused a change.
 	 */
-	async #tryVersion(tree: string): Promise<Set<string> | undefined> {
+	async #tryVersion({ after }: Result, undone: number[]): Promise<Set<string> | undefined> {
 		const { config } = this;
 		let copy: AppCopy | undefined;
 		try {
-			copy = await this.#prepare("trial", tree);
+			copy = await this.#prepare("trial", after.commit);
+			if (this.#patch && this.#old) await this.#patch.undo(undone, copy.dir, this.#old.dir);
 			await copy.start();
 			const altered = new Set<string>();
 			for (const evidence of this.#evidence) {
@@ -323,11 +324,11 @@ export class Comparison {
 		}
 	}
 
-	async #prepare(name: AppCopy["name"], treeish: string): Promise<AppCopy> {
+	async #prepare(name: AppCopy["name"], commit: string): Promise<AppCopy> {
 		if (this.#stopped) throw new Error("Comparison stopped");
 		const copy = new AppCopy(name, this.root, this.config);
 		this.#copies.push(copy);
-		await copy.prepare(treeish, this.#template);
+		await copy.prepare(commit, this.#template);
 		return copy;
 	}
 

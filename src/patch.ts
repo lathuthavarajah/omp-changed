@@ -1,6 +1,8 @@
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { parseFileDiffs } from "@oh-my-pi/pi-coding-agent/commit/git/diff";
+import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { CONFIG_FILE } from "./config";
-import { run } from "./run";
-import { withTempIndex } from "./snapshot";
 
 export interface DiffLine {
 	kind: " " | "+" | "-";
@@ -13,8 +15,10 @@ export interface DiffLine {
 
 export interface DiffFile {
 	path: string;
+	/** Where the file was before, when it moved. */
+	oldPath?: string;
 	/** Set for files that can only be undone as a whole. */
-	whole?: "added" | "deleted" | "changed";
+	whole?: "added" | "deleted" | "renamed" | "changed";
 	/** The piece covering the whole file, when `whole` is set. */
 	piece?: number;
 	hunks: DiffLine[][];
@@ -22,27 +26,14 @@ export interface DiffFile {
 
 /** A run of consecutive edited lines, or a whole file. The unit that can be undone on its own. */
 interface Piece {
-	file: RawChange;
+	file: DiffFile;
 	/** 0-based line ranges; absent for a whole file. */
 	lines?: { oldStart: number; oldEnd: number; newStart: number; newEnd: number };
 }
 
-interface RawChange {
-	path: string;
-	status: string;
-	oldMode: string;
-	oldBlob: string;
-	newMode: string;
-	newBlob: string;
-}
-
-const DIFF_FLAGS = ["--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative"];
-
 /** The edits between two snapshots, split into pieces that can be undone separately. */
 export class Patch {
-	private constructor(
-		private readonly root: string,
-		private readonly after: string,
+	constructor(
 		readonly files: DiffFile[],
 		private readonly pieces: Piece[],
 	) {}
@@ -52,93 +43,74 @@ export class Patch {
 	}
 
 	static async between(root: string, before: string, after: string): Promise<Patch> {
-		// The config is read from the working tree, so undoing an edit to it would change nothing.
-		const range = [before, after, "--", ":/", `:(top,exclude)${CONFIG_FILE}`];
-		const [raw, text] = await Promise.all([
-			run("git", ["diff", "--raw", "-z", "--no-abbrev", ...DIFF_FLAGS, ...range], { cwd: root }),
-			run("git", ["diff", "-U3", ...DIFF_FLAGS, ...range], { cwd: root }),
-		]);
-		const sections = text.split(/^(?=diff --git )/m).filter(Boolean);
+		const diff = await vcs.requireGit(root).diffText({ base: before, head: after, context: 3 });
 		const files: DiffFile[] = [];
 		const pieces: Piece[] = [];
-		let next = 0;
-		for (const change of parseRaw(raw)) {
-			// A type change, such as a file becoming a symlink, is printed as a deletion plus an addition.
-			const section = sections.slice(next, next + (change.status === "T" ? 2 : 1)).join("");
-			next += change.status === "T" ? 2 : 1;
-			const splittable = change.status === "M" && /^@@ /m.test(section);
-			if (splittable) {
-				files.push({ path: change.path, hunks: parseHunks(section, change, pieces) });
+		for (const { filename, content } of parseFileDiffs(diff)) {
+			// The config is read from the working tree, so undoing an edit to it would change nothing.
+			if (filename === CONFIG_FILE) continue;
+			const previous = files.at(-1);
+			if (previous?.path === filename) {
+				// A type change, such as a file becoming a symlink, is printed as a deletion plus an addition.
+				previous.whole = "changed";
+				previous.hunks.push(...parseHunks(content, previous, []).map(lines => own(lines, previous.piece)));
 				continue;
 			}
-			const piece = pieces.push({ file: change }) - 1;
-			const hunks = parseHunks(section, change, []);
-			for (const line of hunks.flat()) if (line.kind !== " ") line.piece = piece;
-			const whole = change.status === "A" ? "added" : change.status === "D" ? "deleted" : "changed";
-			files.push({ path: change.path, whole, piece, hunks });
+			const file: DiffFile = { path: filename, hunks: [] };
+			files.push(file);
+			const [header = ""] = content.split(/^@@ /m, 1);
+			const [, status] = /^(new|deleted) file mode/m.exec(header) ?? [];
+			file.oldPath = /^rename from (.+)$/m.exec(header)?.[1];
+			if (status) file.whole = status === "new" ? "added" : "deleted";
+			else if (file.oldPath) file.whole = "renamed";
+			else if (header.length === content.length) file.whole = "changed";
+			if (file.whole) {
+				file.piece = pieces.push({ file }) - 1;
+				file.hunks = parseHunks(content, file, []).map(lines => own(lines, file.piece));
+			} else {
+				file.hunks = parseHunks(content, file, pieces);
+			}
 		}
-		return new Patch(root, after, files, pieces);
+		return new Patch(files, pieces);
 	}
 
-	/** Writes the new code with the given pieces undone as a git tree, and returns its id. */
-	async undo(undone: number[]): Promise<string> {
+	/** Undoes the given pieces in `dir`, which holds the new code. `oldDir` holds the old code. */
+	async undo(undone: number[], dir: string, oldDir: string): Promise<void> {
 		const byFile = Map.groupBy(
 			undone.map(index => this.pieces[index]!),
 			piece => piece.file,
 		);
-		const entries: string[] = [];
 		for (const [file, pieces] of byFile) {
-			const total = this.pieces.filter(piece => piece.file === file).length;
-			if (pieces.length === total) {
-				// Mode 0 removes the path, which is how an added file is undone.
-				entries.push(`${file.oldMode} ${file.oldBlob}\t${file.path}\0`);
-			} else {
-				entries.push(`${file.newMode} ${await this.#withoutPieces(file, pieces)}\t${file.path}\0`);
+			const target = path.join(dir, file.path);
+			const oldPath = file.oldPath ?? file.path;
+			if (pieces.length === this.pieces.filter(piece => piece.file === file).length) {
+				await fs.rm(target, { force: true });
+				if (file.whole === "added") continue;
+				await fs.cp(path.join(oldDir, oldPath), path.join(dir, oldPath), { verbatimSymlinks: true });
+				continue;
 			}
+			const [oldLines, lines] = await Promise.all([readLines(path.join(oldDir, oldPath)), readLines(target)]);
+			// Bottom up, so earlier line numbers stay valid.
+			for (const { lines: range } of pieces.toSorted((a, b) => b.lines!.newStart - a.lines!.newStart)) {
+				const { oldStart, oldEnd, newStart, newEnd } = range!;
+				lines.splice(newStart, newEnd - newStart, ...oldLines.slice(oldStart, oldEnd));
+			}
+			await fs.writeFile(target, lines.join(""), "latin1");
 		}
-		return withTempIndex(async (_index, env) => {
-			const options = { cwd: this.root, env };
-			await run("git", ["read-tree", this.after], options);
-			await run("git", ["update-index", "-z", "--index-info"], { ...options, input: entries.join("") });
-			return (await run("git", ["write-tree"], options)).trim();
-		});
-	}
-
-	async #withoutPieces(file: RawChange, pieces: Piece[]): Promise<string> {
-		// latin1 maps bytes one to one, so files in any encoding survive the round trip.
-		const read = async (blob: string) =>
-			splitLines(await run("git", ["cat-file", "blob", blob], { cwd: this.root, encoding: "latin1" }));
-		const [oldLines, lines] = await Promise.all([read(file.oldBlob), read(file.newBlob)]);
-		// Bottom up, so earlier line numbers stay valid.
-		for (const { lines: range } of pieces.toSorted((a, b) => b.lines!.newStart - a.lines!.newStart)) {
-			const { oldStart, oldEnd, newStart, newEnd } = range!;
-			lines.splice(newStart, newEnd - newStart, ...oldLines.slice(oldStart, oldEnd));
-		}
-		const input = lines.join("");
-		return (
-			await run("git", ["hash-object", "-w", "--stdin"], { cwd: this.root, encoding: "latin1", input })
-		).trim();
 	}
 }
 
-/** Keeps line endings, so a missing final newline is undone correctly. */
-function splitLines(text: string): string[] {
-	return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+/** Keeps line endings, so a missing final newline is undone correctly, and bytes, whatever the encoding. */
+async function readLines(file: string): Promise<string[]> {
+	return (await fs.readFile(file, "latin1")).match(/[^\n]*\n|[^\n]+$/g) ?? [];
 }
 
-/** Format: `:oldmode newmode oldblob newblob status NUL path NUL`. */
-function parseRaw(raw: string): RawChange[] {
-	const fields = raw.split("\0");
-	const changes: RawChange[] = [];
-	for (let i = 0; i + 1 < fields.length; i += 2) {
-		const [oldMode = "", newMode = "", oldBlob = "", newBlob = "", status = ""] = fields[i]!.slice(1).split(" ");
-		changes.push({ oldMode, newMode, oldBlob, newBlob, status: status[0] ?? "", path: fields[i + 1]! });
-	}
-	return changes;
+function own(lines: DiffLine[], piece: number | undefined): DiffLine[] {
+	return lines.map(line => (line.kind === " " ? line : { ...line, piece }));
 }
 
 /** Reads one file's unified diff and appends each run of edited lines to `pieces`. */
-function parseHunks(section: string, file: RawChange, pieces: Piece[]): DiffLine[][] {
+function parseHunks(section: string, file: DiffFile, pieces: Piece[]): DiffLine[][] {
 	const hunks: DiffLine[][] = [];
 	let oldLine = 0;
 	let newLine = 0;

@@ -75,8 +75,8 @@ function stateOf(view: View): object {
 		const { cropBefore: _before, cropAfter: _after, ...shown } = diff;
 		return { ...page, diff: shown, image: `image/${result.finishedAt}/${index}` };
 	});
-	const { diff: _diff, ...summary } = result;
-	return { ...rest, result: { ...summary, items, headline: headline(result) } };
+	const { diff: edited, ...summary } = result;
+	return { ...rest, result: { ...summary, edited: edited.length, items, headline: headline(result) } };
 }
 
 function image(result: Result | undefined, [run, index, side]: string[]): Response {
