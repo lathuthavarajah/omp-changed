@@ -36,15 +36,16 @@ export default function changed(pi: ExtensionAPI) {
 				const root = await getRepoRoot(ctx.cwd);
 				const config = await loadConfig(root);
 				await comparison?.stop();
+				// Before the slow parts, so a stop request during them reaches this run.
+				comparison = new Comparison(root, config, next => {
+					step = next;
+					if (ctx.hasUI) ctx.ui.setStatus("changed", `changed: ${next}`);
+				});
 				const before = baseline ?? (await headSnapshot(root));
 				// Pinned, so the prompt that fixes a rejected change cannot record the broken code as "before".
 				baseline = before;
 				accepted = false;
 				const after = await takeSnapshot(root, "after");
-				comparison = new Comparison(root, config, next => {
-					step = next;
-					if (ctx.hasUI) ctx.ui.setStatus("changed", `changed: ${next}`);
-				});
 				result = await comparison.run(before, after);
 				// Not awaited: the results are useful now, and the causes appear as they are found.
 				void comparison.trace(result);
@@ -145,6 +146,7 @@ export default function changed(pi: ExtensionAPI) {
 					await comparison?.stop();
 					// The run ends a moment later; returning before that would let the next /changed join it.
 					await running?.catch(() => {});
+					await comparison?.stop();
 					ctx.ui.notify("Stopped both copies", "info");
 				} else if (action) {
 					ctx.ui.notify(USAGE, "warning");
