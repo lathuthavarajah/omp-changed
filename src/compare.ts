@@ -1,7 +1,8 @@
-import { Browser, type ImageDiff, type Shot } from "./browser";
+import { Browser, type Shot } from "./browser";
 import type { Config } from "./config";
 import { AppCopy, DatabaseTemplate, removeStale, StartError } from "./copies";
 import { type ApiDiff, type ApiResponse, type Change, diffResponses } from "./diff";
+import type { ImageDiff } from "./image-diff";
 import { type DiffFile, Patch } from "./patch";
 import { changedFiles, type Snapshot } from "./snapshot";
 import { type Cause, traceCauses } from "./trace";
@@ -118,7 +119,6 @@ export class Comparison {
 	/** Synchronous, for process exit. Folders and databases are left for `removeStale`. */
 	killNow(): void {
 		for (const copy of this.#copies) copy.killNow();
-		this.#browser?.killNow();
 	}
 
 	async #run(before: Snapshot, after: Snapshot): Promise<Result> {
@@ -172,11 +172,7 @@ export class Comparison {
 					browser.shoot(fresh.url + path, config),
 					...controls.map(control => later(() => browser.shoot(control.url + path, config))),
 				]);
-				const diff = await browser.diffImages(
-					a.png,
-					noise.map(shot => shot.png),
-					b.png,
-				);
+				const diff = await browser.diff({ before: a.png, controls: noise.map(shot => shot.png), after: b.png });
 				const item = pageItem(path, a, noise, b, diff);
 				for (const request of item.requests) paths.add(request);
 				result.items.push(item);
@@ -291,7 +287,13 @@ export class Comparison {
 					const known = [...evidence.before.failures, ...evidence.after.failures];
 					if (shot.failures.some(failure => !known.includes(failure))) return undefined;
 					const { boxes, ignored } = evidence.item.diff;
-					const different = await browser.alteredBoxes(evidence.after.png, shot.png, boxes, ignored);
+					const { altered: different } = await browser.diff({
+						before: evidence.after.png,
+						controls: [],
+						after: shot.png,
+						ignored,
+						within: boxes,
+					});
 					const text = diffText(
 						evidence.before.text,
 						evidence.controls.map(control => control.text),
