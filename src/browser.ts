@@ -30,12 +30,18 @@ export class Browser {
 	static async launch(): Promise<Browser> {
 		const { browser, userDataDir } = await launchHeadlessBrowser({
 			headless: true,
-			args: ["--force-color-profile=srgb"],
+			// Without the last two, Chrome waits for the display to refresh, and a Mac with its screen off never does.
+			args: ["--force-color-profile=srgb", "--disable-gpu-vsync", "--disable-frame-rate-limit"],
 		});
 		return new Browser(browser, userDataDir);
 	}
 
-	async shoot(url: string, { viewport, hide }: Pick<Config, "viewport" | "hide">): Promise<Shot> {
+	/** Tries twice: a laptop going to sleep mid-screenshot leaves Chrome without an answer. */
+	shoot(url: string, options: Pick<Config, "viewport" | "hide">): Promise<Shot> {
+		return this.#shootOnce(url, options).catch(() => this.#shootOnce(url, options));
+	}
+
+	async #shootOnce(url: string, { viewport, hide }: Pick<Config, "viewport" | "hide">): Promise<Shot> {
 		return this.#withPage(async page => {
 			const { origin } = new URL(url);
 			const requests = new Set<string>();
