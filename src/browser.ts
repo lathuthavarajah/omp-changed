@@ -36,12 +36,7 @@ export class Browser {
 		return new Browser(browser, userDataDir);
 	}
 
-	/** Tries twice: a laptop going to sleep mid-screenshot leaves Chrome without an answer. */
-	shoot(url: string, options: Pick<Config, "viewport" | "hide">): Promise<Shot> {
-		return this.#shootOnce(url, options).catch(() => this.#shootOnce(url, options));
-	}
-
-	async #shootOnce(url: string, { viewport, hide }: Pick<Config, "viewport" | "hide">): Promise<Shot> {
+	async shoot(url: string, { viewport, hide }: Pick<Config, "viewport" | "hide">): Promise<Shot> {
 		return this.#withPage(async page => {
 			const { origin } = new URL(url);
 			const requests = new Set<string>();
@@ -96,13 +91,19 @@ export class Browser {
 		if (this.profile) await removeUserDataDir(this.profile);
 	}
 
-	/** Each page gets its own browser context, so cookies and storage never leak between copies. */
-	async #withPage<T>(use: (page: Page) => Promise<T>): Promise<T> {
-		const context = await this.browser.createBrowserContext();
-		try {
-			return await use(await context.newPage());
-		} finally {
-			await context.close();
-		}
+	/**
+	 * Each page gets its own browser context, so cookies and storage never leak between copies.
+	 * Tries twice: a laptop going to sleep mid-call leaves Chrome without an answer.
+	 */
+	#withPage<T>(use: (page: Page) => Promise<T>): Promise<T> {
+		const attempt = async () => {
+			const context = await this.browser.createBrowserContext();
+			try {
+				return await use(await context.newPage());
+			} finally {
+				await context.close();
+			}
+		};
+		return attempt().catch(attempt);
 	}
 }
