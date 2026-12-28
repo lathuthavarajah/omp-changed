@@ -19,6 +19,7 @@ Read how the app is built, started and configured, then write `.changed.json` in
 - `ready` is a path that answers once the app is up. It defaults to `/`.
 - `database` is only for a local Postgres database. Each version gets its own clone, passed in the variable named by `env`. Leave it out for anything else.
 - `pages` lists paths to screenshot and `requests` lists GET paths that return data. Pick up to five of each that show the main features without a login. Requests made by the pages are compared automatically.
+- Check that every program the commands use is installed, for example with `command -v`.
 - Several versions of the app start at once. NEVER include a command or setting that sends messages, charges money or writes to a shared service.
 - NEVER copy secrets into the file. Ignored files such as `.env` are already available to each version.
 
