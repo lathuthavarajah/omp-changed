@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseConfig } from "../src/config";
-import { type ApiResponse, diffResponses } from "../src/diff";
+import { type ApiResponse, diffResponses, spreadUnstable } from "../src/diff";
 import { diffText } from "../src/text-diff";
 
 const json = (value: unknown, status = 200): ApiResponse => ({
@@ -78,6 +78,12 @@ describe("diffResponses", () => {
 		const base = json({ runs: [{ ms: 2 }] });
 		expect(diffResponses(base, [base], json({ runs: [{ ms: 1 }] }), ["runs[*].ms"]).changes).toEqual([]);
 		expect(diffResponses(base, [base], json({ runs: [{}] }), ["runs[*].ms"]).changes[0]?.kind).toBe("missing");
+	});
+
+	test("one unstable entry makes the whole field unstable, but not other fields", () => {
+		const base = json({ tags: ["a", "b", "c"], total: 1 });
+		const { changes } = diffResponses(base, [base], json({ tags: ["b", "c", "a"], total: 2 }));
+		expect(spreadUnstable(changes, [true, false, false, false])).toEqual([true, true, true, false]);
 	});
 
 	test("null, zero and missing are different", () => {

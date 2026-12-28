@@ -44,6 +44,15 @@ export function diffResponses(
 	return { changes, ignored: [...ignored] };
 }
 
+/**
+ * Marks every change in a field where any change is `unstable`. A shuffled list can put one entry in
+ * the same place twice, which does not make that entry any less random.
+ */
+export function spreadUnstable(changes: Change[], unstable: boolean[]): boolean[] {
+	const fields = new Set(changes.filter((_, index) => unstable[index]).map(change => generalize(change.path)));
+	return changes.map(change => fields.has(generalize(change.path)));
+}
+
 function rawDiff(a: ApiResponse, b: ApiResponse): Change[] {
 	const out: Change[] = [];
 	if (a.status !== b.status) {

@@ -3,7 +3,7 @@ import { Browser } from "./browser";
 import type { Config } from "./config";
 import { AppCopy, StartError } from "./copies";
 import { DatabaseTemplate } from "./database";
-import { type ApiDiff, type ApiResponse, type Change, diffResponses } from "./diff";
+import { type ApiDiff, type ApiResponse, type Change, diffResponses, spreadUnstable } from "./diff";
 import type { ImageDiff } from "./image-diff";
 import { type DiffFile, Patch } from "./patch";
 import type { Snapshot } from "./snapshot";
@@ -258,7 +258,13 @@ export class Comparison {
 				if (changed.some(item => item.kind === "page")) this.#browser = await Browser.launch();
 				// Undoing nothing: whatever still looks different varies on its own.
 				const repeats = await Promise.all(Array.from({ length: REPEATS }, () => evaluate([])));
-				trace.unstable = [...new Set(repeats.flatMap(altered => [...(altered ?? [])]))];
+				const varied = new Set(repeats.flatMap(altered => [...(altered ?? [])]));
+				trace.unstable = changed.flatMap(item => {
+					const ids = changeIds(item);
+					const unstable = ids.map(id => varied.has(id));
+					const spread = item.kind === "api" ? spreadUnstable(item.diff.changes, unstable) : unstable;
+					return ids.filter((_, index) => spread[index]);
+				});
 				for (const change of trace.unstable) changes.delete(change);
 			}
 			await traceCauses(
