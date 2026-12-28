@@ -54,10 +54,11 @@ export class AppCopy {
 			if (code !== 0) throw await this.#failure("failed to build");
 		}
 		const child = this.#spawn(this.config.start, env);
-		const deadline = Date.now() + this.config.startTimeoutSeconds * 1000;
+		// Not the wall clock, which keeps running while a laptop sleeps.
+		const deadline = performance.now() + this.config.startTimeoutSeconds * 1000;
 		while (!(await this.#answers())) {
 			if (child.exitCode !== null || child.signalCode) throw await this.#failure("exited while starting");
-			if (Date.now() > deadline) throw await this.#failure(`did not answer ${this.config.ready} in time`);
+			if (performance.now() > deadline) throw await this.#failure(`did not answer ${this.config.ready} in time`);
 			await Bun.sleep(150);
 		}
 	}
