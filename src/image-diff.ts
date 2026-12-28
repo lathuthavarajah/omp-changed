@@ -45,7 +45,11 @@ export async function diffInPage(input: ImageDiffInput): Promise<ImageDiff> {
 		const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
 		return createImageBitmap(new Blob([bytes], { type: "image/png" }));
 	};
-	const [before, after, ...controls] = await Promise.all([load(input.before), load(input.after), ...input.controls.map(load)]);
+	const [before, after, ...controls] = await Promise.all([
+		load(input.before),
+		load(input.after),
+		...input.controls.map(load),
+	]);
 	const width = Math.max(before.width, after.width, ...controls.map(image => image.width));
 	const height = Math.max(before.height, after.height, ...controls.map(image => image.height));
 	const pixels = (image: ImageBitmap) => {

@@ -53,7 +53,7 @@ export async function traceCauses(
 	async function shrink(pieces: number[], wanted: string[]): Promise<number[]> {
 		let group = pieces;
 		for (let size = Math.floor(group.length / 2); size >= 1; size = Math.floor(size / 2)) {
-			for (let start = 0; start < group.length && group.length > 1; ) {
+			for (let start = 0; start < group.length && group.length > 1;) {
 				const without = [...group.slice(0, start), ...group.slice(start + size)];
 				const affected = await judge(without);
 				if (affected && wanted.every(change => affected.has(change))) group = without;

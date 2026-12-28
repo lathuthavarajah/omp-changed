@@ -4,17 +4,26 @@
 	"description": "See what an agent's edits actually changed: before/after screenshots and API responses, inside omp.",
 	"type": "module",
 	"license": "MIT",
-	"files": ["src", "README.md"],
+	"files": [
+		"src",
+		"README.md",
+		"CHANGELOG.md"
+	],
 	"omp": {
-		"extensions": ["./src/index.ts"]
+		"extensions": [
+			"./src/index.ts"
+		]
 	},
 	"scripts": {
-		"check": "tsc --noEmit",
+		"check": "oxlint src test && oxfmt --check 'src/**/*.ts' 'test/**/*.ts' && tsc --noEmit",
+		"fix": "oxlint --fix src test && oxfmt 'src/**/*.ts' 'test/**/*.ts'",
 		"test": "bun test"
 	},
 	"devDependencies": {
 		"@oh-my-pi/pi-coding-agent": "18.18.1",
 		"@types/bun": "^1.5.0",
+		"oxfmt": "^0.80.0",
+		"oxlint": "^1.95.0",
 		"typescript": "^7.1.2"
 	}
 }

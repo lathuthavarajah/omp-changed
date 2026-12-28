@@ -56,7 +56,12 @@ describe("traceCauses", () => {
 
 	test("never credits differences it was not asked about", async () => {
 		const causes: Cause[] = [];
-		await traceCauses(4, new Set(["a"]), async undone => new Set(undone.includes(2) ? ["a", "random"] : ["random"]), c => causes.push(c));
+		await traceCauses(
+			4,
+			new Set(["a"]),
+			async undone => new Set(undone.includes(2) ? ["a", "random"] : ["random"]),
+			c => causes.push(c),
+		);
 		expect(causes).toEqual([{ pieces: [2], changes: ["a"] }]);
 	});
 
@@ -80,7 +85,9 @@ describe("Patch", () => {
 		for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
 			if (entry.name === ".git") continue;
 			const file = path.join(dir, entry.name);
-			files[entry.name] = entry.isSymbolicLink() ? `-> ${await fs.readlink(file)}` : await fs.readFile(file, "latin1");
+			files[entry.name] = entry.isSymbolicLink()
+				? `-> ${await fs.readlink(file)}`
+				: await fs.readFile(file, "latin1");
 		}
 		return files;
 	};

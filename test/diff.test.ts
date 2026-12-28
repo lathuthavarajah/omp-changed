@@ -24,9 +24,18 @@ describe("diffResponses", () => {
 	});
 
 	test("noise in one row does not hide a different field in another row", () => {
-		const before = json([{ id: 1, at: 1, total: 5 }, { id: 2, at: 1, total: 6 }]);
-		const control = json([{ id: 1, at: 2, total: 5 }, { id: 2, at: 1, total: 6 }]);
-		const after = json([{ id: 1, at: 3, total: 5 }, { id: 2, at: 4, total: 0 }]);
+		const before = json([
+			{ id: 1, at: 1, total: 5 },
+			{ id: 2, at: 1, total: 6 },
+		]);
+		const control = json([
+			{ id: 1, at: 2, total: 5 },
+			{ id: 2, at: 1, total: 6 },
+		]);
+		const after = json([
+			{ id: 1, at: 3, total: 5 },
+			{ id: 2, at: 4, total: 0 },
+		]);
 		expect(diffResponses(before, [control], after).changes.map(c => c.path)).toEqual(["[id=2].total"]);
 	});
 
@@ -36,16 +45,31 @@ describe("diffResponses", () => {
 	});
 
 	test("a removed first row is one missing row, not a change to every row", () => {
-		const rows = [{ id: 1, v: "a" }, { id: 2, v: "b" }, { id: 3, v: "c" }];
+		const rows = [
+			{ id: 1, v: "a" },
+			{ id: 2, v: "b" },
+			{ id: 3, v: "c" },
+		];
 		const { changes } = diffResponses(json(rows), [json(rows)], json(rows.slice(1)));
 		expect(changes.map(c => c.kind)).toEqual(["length", "missing"]);
 	});
 
 	test("rows with duplicate ids are compared by position", () => {
 		const { changes } = diffResponses(
-			json([{ id: 1, v: 1 }, { id: 1, v: 2 }]),
-			[json([{ id: 1, v: 1 }, { id: 1, v: 2 }])],
-			json([{ id: 1, v: 1 }, { id: 1, v: 3 }]),
+			json([
+				{ id: 1, v: 1 },
+				{ id: 1, v: 2 },
+			]),
+			[
+				json([
+					{ id: 1, v: 1 },
+					{ id: 1, v: 2 },
+				]),
+			],
+			json([
+				{ id: 1, v: 1 },
+				{ id: 1, v: 3 },
+			]),
 		);
 		expect(changes.map(c => c.path)).toEqual(["[1].v"]);
 	});

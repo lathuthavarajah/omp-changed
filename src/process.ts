@@ -2,8 +2,7 @@
  * Runs the command in its own process group, which dies with this process even after SIGKILL: the OS
  * closes the stdin pipe, and the watcher in the group reacts by killing the group.
  */
-const SCRIPT =
-	'exec 3<&0 </dev/null; { cat <&3; kill -KILL 0; } >/dev/null 2>&1 & exec 3<&- >>"$1" 2>&1; bash -c "$2"';
+const SCRIPT = 'exec 3<&0 </dev/null; { cat <&3; kill -KILL 0; } >/dev/null 2>&1 & exec 3<&- >>"$1" 2>&1; bash -c "$2"';
 
 export type TiedProcess = Bun.Subprocess<"pipe", "ignore", "ignore">;
 
