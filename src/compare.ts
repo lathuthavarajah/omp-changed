@@ -1,4 +1,5 @@
-import { Browser, type Shot } from "./browser";
+import { Semaphore } from "@oh-my-pi/pi-coding-agent/task/parallel";
+import { Browser } from "./browser";
 import type { Config } from "./config";
 import { AppCopy, StartError } from "./copies";
 import { DatabaseTemplate } from "./database";
@@ -6,6 +7,7 @@ import { type ApiDiff, type ApiResponse, type Change, diffResponses } from "./di
 import type { ImageDiff } from "./image-diff";
 import { type DiffFile, Patch } from "./patch";
 import type { Snapshot } from "./snapshot";
+import { diffText, type TextChange } from "./text-diff";
 import { type Cause, traceCauses } from "./trace";
 
 /**
@@ -33,8 +35,7 @@ export interface PageItem {
 	path: string;
 	changed: boolean;
 	diff: ImageDiff;
-	textRemoved: string[];
-	textAdded: string[];
+	text: TextChange[];
 	requests: string[];
 	images: { before: string; after: string };
 }
@@ -64,11 +65,6 @@ export interface Trace {
 	error?: string;
 }
 
-/** What the old code and its controls returned, kept to judge trial versions by the same rules. */
-type Evidence =
-	| { item: PageItem; before: Shot; controls: Shot[]; after: Shot }
-	| { item: ApiItem; before: ApiResponse; controls: ApiResponse[] };
-
 export interface Result {
 	before: Snapshot;
 	after: Snapshot;
@@ -81,16 +77,29 @@ export interface Result {
 	finishedAt: number;
 }
 
+/** The versions being compared. */
+interface Copies {
+	old: AppCopy;
+	fresh: AppCopy;
+	controls: AppCopy[];
+}
+
+/**
+ * Looks at a changed item again in another version of the app and tells, for each of its changes,
+ * whether it is no longer there. Returns undefined when that version fails in a way neither the old
+ * nor the new code does: undoing half of a rename breaks the app, which says nothing about causes.
+ */
+type Recheck = (copy: AppCopy) => Promise<boolean[] | undefined>;
+
 /** One before/after comparison. The two copies stay up after `run` so they can be opened by hand. */
 export class Comparison {
 	#copies: AppCopy[] = [];
 	#template: DatabaseTemplate | undefined;
-	#patch: Patch | undefined;
-	/** The running old version, whose files are used to undo edits. */
-	#old: AppCopy | undefined;
-	#evidence: Evidence[] = [];
 	#browser: Browser | undefined;
+	#rechecks = new Map<Item, Recheck>();
 	#stopped = false;
+	/** What tracing needs to undo edits: the pieces, and a folder with the old code. */
+	#undo: { patch: Patch; old: AppCopy } | undefined;
 
 	constructor(
 		private readonly root: string,
@@ -109,147 +118,160 @@ export class Comparison {
 
 	async stop(): Promise<void> {
 		this.#stopped = true;
-		const copies = this.#copies.splice(0);
-		const browser = this.#browser;
-		this.#browser = undefined;
-		await Promise.allSettled([...copies.map(copy => copy.stop()), browser?.close()]);
+		await Promise.allSettled([...this.#copies.splice(0).map(copy => copy.stop()), this.#closeBrowser()]);
 		const template = this.#template;
 		this.#template = undefined;
 		await template?.drop();
 	}
 
-	/** Synchronous, for process exit. Folders and databases are left behind. */
+	/** Synchronous, for process exit. `omp worktree clear` removes the folders left behind. */
 	killNow(): void {
 		for (const copy of this.#copies) copy.killNow();
 	}
 
 	async #run(before: Snapshot, after: Snapshot): Promise<Result> {
-		const { config, root } = this;
-		const patch = await Patch.between(root, before.commit, after.commit);
-		this.#patch = patch;
-		const result: Result = {
-			before,
-			after,
-			diff: patch.files,
-			items: [],
-			urls: { before: "", after: "" },
-			finishedAt: 0,
-		};
-
+		const { config } = this;
 		this.#step("Copying code and data");
+		const patch = await Patch.between(this.root, before.commit, after.commit);
 		if (config.database) this.#template = await DatabaseTemplate.create(config.database.url);
-		const old = await this.#prepare("before", before.commit);
-		this.#old = old;
-		const controls: AppCopy[] = [];
-		for (let i = 0; i < CONTROLS; i++) controls.push(await this.#prepare("control", before.commit));
-		const fresh = await this.#prepare("after", after.commit);
+		const [old, fresh, ...controls] = await Promise.all([
+			this.#prepare("before", before.commit),
+			this.#prepare("after", after.commit),
+			...Array.from({ length: CONTROLS }, () => this.#prepare("control", before.commit)),
+		]);
+		this.#undo = { patch, old };
 
 		this.#step("Starting old and new versions");
-		const later = async <T>(work: () => Promise<T>) => {
-			await Bun.sleep(CONTROL_OFFSET_MS);
-			return work();
-		};
 		const [freshStart, ...oldStarts] = await Promise.allSettled([
 			fresh.start(),
 			old.start(),
 			...controls.map(control => later(() => control.start())),
 		]);
 		for (const start of oldStarts) if (start.status === "rejected") throw start.reason;
+		const result: Result = {
+			before,
+			after,
+			diff: patch.files,
+			items: [],
+			urls: { before: old.url, after: fresh.url },
+			finishedAt: Date.now(),
+		};
 		if (freshStart.status === "rejected") {
 			if (!(freshStart.reason instanceof StartError)) throw freshStart.reason;
 			await this.stop();
-			return { ...result, startError: freshStart.reason.message, finishedAt: Date.now() };
+			return { ...result, urls: { before: "", after: "" }, startError: freshStart.reason.message };
 		}
-		result.urls = { before: old.url, after: fresh.url };
 
-		const paths = new Set(config.requests);
-		if (config.pages.length) {
-			const browser = await Browser.launch();
-			this.#browser = browser;
-			for (const path of config.pages) {
-				this.#step(`Taking screenshots of ${path}`);
-				const [a, b, ...noise] = await Promise.all([
-					browser.shoot(old.url + path, config),
-					browser.shoot(fresh.url + path, config),
-					...controls.map(control => later(() => browser.shoot(control.url + path, config))),
-				]);
-				const diff = await browser.diff({ before: a.png, controls: noise.map(shot => shot.png), after: b.png });
-				const item = pageItem(path, a, noise, b, diff);
-				for (const request of item.requests) paths.add(request);
-				result.items.push(item);
-				this.#evidence.push({ item, before: a, controls: noise, after: b });
-			}
-			this.#browser = undefined;
-			await browser.close();
-		}
-		const responses: { path: string; before: ApiResponse; after: ApiResponse }[] = [];
-		for (const path of paths) {
-			this.#step(`Comparing GET ${path}`);
-			const [a, b] = await Promise.all([get(old.url + path, config.headers), get(fresh.url + path, config.headers)]);
-			responses.push({ path, before: a, after: b });
-		}
-		await Bun.sleep(CONTROL_OFFSET_MS);
-		for (const { path, before: a, after: b } of responses) {
-			this.#step(`Checking GET ${path} for noise`);
-			const noise = await Promise.all(controls.map(control => get(control.url + path, config.headers)));
-			const diff = diffResponses(a, noise, b, config.ignore);
-			const item: ApiItem = {
-				kind: "api",
-				id: `api:${path}`,
-				path,
-				changed: diff.changes.length > 0,
-				diff,
-				before: a,
-				after: b,
-			};
+		const copies: Copies = { old, fresh, controls };
+		const requests = new Set(config.requests);
+		if (config.pages.length) this.#browser = await Browser.launch();
+		for (const path of config.pages) {
+			this.#step(`Taking screenshots of ${path}`);
+			const item = await this.#comparePage(path, copies);
+			for (const request of item.requests) requests.add(request);
 			result.items.push(item);
-			this.#evidence.push({ item, before: a, controls: noise });
 		}
+		await this.#closeBrowser();
+		this.#step("Comparing API responses");
+		result.items.push(...(await Promise.all([...requests].map(path => this.#compareApi(path, copies)))));
 
 		this.#copies = this.#copies.filter(copy => !controls.includes(copy));
 		await Promise.all(controls.map(control => control.stop()));
 		return { ...result, finishedAt: Date.now() };
 	}
 
+	async #comparePage(path: string, { old, fresh, controls }: Copies): Promise<PageItem> {
+		const shoot = (copy: AppCopy) => this.#requireBrowser().shoot(copy.url + path, this.config);
+		const [before, after, ...repeats] = await Promise.all([
+			shoot(old),
+			shoot(fresh),
+			...controls.map(control => later(() => shoot(control))),
+		]);
+		const noise = repeats.map(shot => shot.text);
+		const images = { before: before.png, after: after.png };
+		const diff = await this.#requireBrowser().diff({ ...images, controls: repeats.map(shot => shot.png) });
+		const text = diffText(before.text, noise, after.text);
+		const item: PageItem = {
+			kind: "page",
+			id: `page:${path}`,
+			path,
+			// Text catches real changes that sit inside an ignored area or below the screenshot limit.
+			changed: diff.boxes.length + text.length > 0,
+			diff,
+			text,
+			requests: [...new Set([...before.requests, ...after.requests])],
+			images,
+		};
+		const known = [...before.failures, ...after.failures];
+		const { ignored, boxes: within } = diff;
+		const keyOf = (change: TextChange) => `${change.kind} ${change.line}`;
+		this.#rechecks.set(item, async copy => {
+			const trial = await shoot(copy);
+			if (trial.failures.some(failure => !known.includes(failure))) return undefined;
+			const seen = { before: after.png, controls: [], after: trial.png, ignored, within };
+			const { altered } = await this.#requireBrowser().diff(seen);
+			return [...altered, ...lost(text.map(keyOf), diffText(before.text, noise, trial.text).map(keyOf))];
+		});
+		return item;
+	}
+
+	async #compareApi(path: string, { old, fresh, controls }: Copies): Promise<ApiItem> {
+		const { headers, ignore } = this.config;
+		const [before, after, ...noise] = await Promise.all([
+			get(old.url + path, headers),
+			get(fresh.url + path, headers),
+			...controls.map(control => later(() => get(control.url + path, headers))),
+		]);
+		const diff = diffResponses(before, noise, after, ignore);
+		const changed = diff.changes.length > 0;
+		const item: ApiItem = { kind: "api", id: `api:${path}`, path, changed, diff, before, after };
+		const keyOf = (change: Change) => `${change.kind} ${change.path} ${change.after}`;
+		this.#rechecks.set(item, async copy => {
+			const trial = await get(copy.url + path, headers);
+			if (trial.status !== before.status && trial.status !== after.status) return undefined;
+			return lost(diff.changes.map(keyOf), diffResponses(before, noise, trial, ignore).changes.map(keyOf));
+		});
+		return item;
+	}
+
 	/** Works out which edits caused each change, updating `result.trace` as it goes. Never rejects. */
 	async trace(result: Result): Promise<void> {
-		const patch = this.#patch;
-		const changes = new Set(result.items.flatMap(changeIds));
-		if (!patch?.pieceCount || !changes.size) return;
+		const pieceCount = this.#undo?.patch.pieceCount ?? 0;
+		const changed = result.items.filter(item => item.changed);
+		if (!pieceCount || !changed.length) return;
+		const changes = new Set(changed.flatMap(changeIds));
 		const trace: Trace = { status: "running", trials: 0, causes: [], unstable: [], limited: false };
 		result.trace = trace;
+		const slots = new Semaphore(TRIALS_AT_ONCE);
+		const evaluate = async (undone: number[]) => {
+			trace.trials++;
+			await slots.acquire();
+			try {
+				return await this.#tryVersion(result.after.commit, undone, changed);
+			} finally {
+				slots.release();
+			}
+		};
+		const seen = new Map<string, Promise<Set<string> | undefined>>();
 		try {
-			if (patch.pieceCount > 1) {
-				if (result.items.some(item => item.changed && item.kind === "page")) this.#browser = await Browser.launch();
+			if (pieceCount > 1) {
+				if (changed.some(item => item.kind === "page")) this.#browser = await Browser.launch();
 				// Undoing nothing: whatever still looks different varies on its own.
-				trace.trials += REPEATS;
-				const repeats = await Promise.all(Array.from({ length: REPEATS }, () => this.#tryVersion(result, [])));
+				const repeats = await Promise.all(Array.from({ length: REPEATS }, () => evaluate([])));
 				trace.unstable = [...new Set(repeats.flatMap(altered => [...(altered ?? [])]))];
 				for (const change of trace.unstable) changes.delete(change);
 			}
-			const slots = Array.from({ length: TRIALS_AT_ONCE }, () => Promise.resolve());
-			let turn = 0;
-			const seen = new Map<string, Promise<Set<string> | undefined>>();
 			await traceCauses(
-				patch.pieceCount,
+				pieceCount,
 				changes,
-				undone => {
+				async undone => {
 					const key = undone.join();
-					const known = seen.get(key);
-					if (known) return known;
-					if (trace.trials >= MAX_TRIALS) {
-						trace.limited = true;
-						return Promise.resolve(undefined);
+					if (!seen.has(key)) {
+						trace.limited ||= trace.trials >= MAX_TRIALS;
+						if (trace.limited) return undefined;
+						seen.set(key, evaluate(undone));
 					}
-					trace.trials++;
-					const slot = turn++ % TRIALS_AT_ONCE;
-					const trial = slots[slot]!.then(() => this.#tryVersion(result, undone));
-					slots[slot] = trial.then(
-						() => {},
-						() => {},
-					);
-					seen.set(key, trial);
-					return trial;
+					return seen.get(key);
 				},
 				cause => trace.causes.push(cause),
 			);
@@ -258,63 +280,24 @@ export class Comparison {
 			trace.status = "failed";
 			trace.error = error instanceof Error ? error.message : String(error);
 		} finally {
-			const browser = this.#browser;
-			this.#browser = undefined;
-			await browser?.close();
+			await this.#closeBrowser();
 		}
 	}
 
-	/**
-	 * Runs the new code with some pieces undone. Returns the changes that look different in it, or
-	 * undefined if it does not run or fails in a way neither the old nor the new code does: undoing half
-	 * of a rename breaks the app, which says nothing about what caused a change.
-	 */
-	async #tryVersion({ after }: Result, undone: number[]): Promise<Set<string> | undefined> {
-		const { config } = this;
+	/** Runs the new code with some pieces undone. Returns the ids of changes that are gone, or undefined if it breaks. */
+	async #tryVersion(commit: string, undone: number[], changed: Item[]): Promise<Set<string> | undefined> {
 		let copy: AppCopy | undefined;
 		try {
-			copy = await this.#prepare("trial", after.commit);
-			if (this.#patch && this.#old) await this.#patch.undo(undone, copy.dir, this.#old.dir);
+			copy = await this.#prepare("trial", commit);
+			await this.#undo?.patch.undo(undone, copy.dir, this.#undo.old.dir);
 			await copy.start();
-			const altered = new Set<string>();
-			for (const evidence of this.#evidence) {
-				const { item } = evidence;
-				if (!item.changed) continue;
-				let same: boolean[];
-				if ("after" in evidence) {
-					const browser = this.#browser;
-					if (!browser) throw new Error("Comparison stopped");
-					const shot = await browser.shoot(copy.url + item.path, config);
-					const known = [...evidence.before.failures, ...evidence.after.failures];
-					if (shot.failures.some(failure => !known.includes(failure))) return undefined;
-					const { boxes, ignored } = evidence.item.diff;
-					const { altered: different } = await browser.diff({
-						before: evidence.after.png,
-						controls: [],
-						after: shot.png,
-						ignored,
-						within: boxes,
-					});
-					const text = diffText(
-						evidence.before.text,
-						evidence.controls.map(control => control.text),
-						shot.text,
-					);
-					same = [
-						...different.map(value => !value),
-						...stillListed(evidence.item.textRemoved, text.removed),
-						...stillListed(evidence.item.textAdded, text.added),
-					];
-				} else {
-					const response = await get(copy.url + item.path, config.headers);
-					if (![evidence.before.status, evidence.item.after.status].includes(response.status)) return undefined;
-					const { changes } = diffResponses(evidence.before, evidence.controls, response, config.ignore);
-					const key = (change: Change) => `${change.kind} ${change.path} ${change.after}`;
-					same = stillListed(evidence.item.diff.changes.map(key), changes.map(key));
-				}
-				for (const [index, id] of changeIds(item).entries()) if (!same[index]) altered.add(id);
+			const gone = new Set<string>();
+			for (const item of changed) {
+				const altered = await this.#rechecks.get(item)?.(copy);
+				if (!altered) return undefined;
+				for (const [index, id] of changeIds(item).entries()) if (altered[index]) gone.add(id);
 			}
-			return altered;
+			return gone;
 		} catch (error) {
 			if (!this.#stopped && error instanceof StartError) return undefined;
 			throw error;
@@ -332,6 +315,17 @@ export class Comparison {
 		return copy;
 	}
 
+	#requireBrowser(): Browser {
+		if (!this.#browser) throw new Error("Comparison stopped");
+		return this.#browser;
+	}
+
+	async #closeBrowser(): Promise<void> {
+		const browser = this.#browser;
+		this.#browser = undefined;
+		await browser?.close();
+	}
+
 	#step(step: string): void {
 		if (this.#stopped) throw new Error("Comparison stopped");
 		this.onStep(step);
@@ -340,65 +334,19 @@ export class Comparison {
 
 /** One id per visible change. The page builds the same ids to link a change to its cause. */
 export function changeIds(item: Item): string[] {
-	if (item.kind === "api") return item.diff.changes.map((_, i) => `${item.id}#row:${i}`);
-	return [
-		...item.diff.boxes.map((_, i) => `${item.id}#box:${i}`),
-		...item.textRemoved.map((_, i) => `${item.id}#gone:${i}`),
-		...item.textAdded.map((_, i) => `${item.id}#new:${i}`),
-	];
+	const count = item.kind === "api" ? item.diff.changes.length : item.diff.boxes.length + item.text.length;
+	return Array.from({ length: count }, (_, index) => `${item.id}#${index}`);
 }
 
-/** For each wanted entry, whether `found` still has it as many times. */
-function stillListed(wanted: string[], found: string[]): boolean[] {
+async function later<T>(work: () => Promise<T>): Promise<T> {
+	await Bun.sleep(CONTROL_OFFSET_MS);
+	return work();
+}
+
+/** For each wanted entry, whether `found` no longer has it as many times. */
+function lost(wanted: string[], found: string[]): boolean[] {
 	const count = (list: string[], entry: string) => list.filter(other => other === entry).length;
-	return wanted.map(entry => count(found, entry) >= count(wanted, entry));
-}
-
-function pageItem(path: string, before: Shot, controls: Shot[], after: Shot, diff: ImageDiff): PageItem {
-	const { removed, added } = diffText(
-		before.text,
-		controls.map(shot => shot.text),
-		after.text,
-	);
-	return {
-		kind: "page",
-		id: `page:${path}`,
-		path,
-		// Text catches real changes that sit inside an ignored area or below the screenshot limit.
-		changed: diff.boxes.length + removed.length + added.length > 0,
-		diff,
-		textRemoved: removed,
-		textAdded: added,
-		requests: [...new Set([...before.requests, ...after.requests])],
-		images: { before: before.png, after: after.png },
-	};
-}
-
-/** Visible lines that came or went. Lines shaped like known noise (same text, other digits) are dropped. */
-export function diffText(before: string, controls: string[], after: string): { removed: string[]; added: string[] } {
-	const shape = (line: string) => line.replace(/\d+/g, "#");
-	const noise = new Set(
-		controls.flatMap(control => [...missingFrom(before, control), ...missingFrom(control, before)]).map(shape),
-	);
-	const real = (lines: string[]) => lines.filter(line => !noise.has(shape(line)));
-	return { removed: real(missingFrom(before, after)), added: real(missingFrom(after, before)) };
-}
-
-function missingFrom(a: string, b: string): string[] {
-	const counts = new Map<string, number>();
-	for (const line of linesOf(b)) counts.set(line, (counts.get(line) ?? 0) + 1);
-	return linesOf(a).filter(line => {
-		const left = counts.get(line) ?? 0;
-		if (left > 0) counts.set(line, left - 1);
-		return left === 0;
-	});
-}
-
-function linesOf(text: string): string[] {
-	return text
-		.split(/[\n\t]/)
-		.map(line => line.trim())
-		.filter(Boolean);
+	return wanted.map(entry => count(found, entry) < count(wanted, entry));
 }
 
 async function get(url: string, headers: Record<string, string>): Promise<ApiResponse> {

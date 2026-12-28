@@ -266,8 +266,9 @@ function chips(trace, id) {
 }
 
 /** The edits behind `item`, coloured to match its boxes and rows. */
-function codeDetail(item, ids, trace) {
+function codeDetail(item, count, trace) {
 	if (!trace) return [];
+	const ids = Array.from({ length: count }, (_, i) => `${item.id}#${i}`);
 	const relevant = trace.causes.map((cause, index) => ({ ...cause, index })).filter(cause => cause.changes.some(id => ids.includes(id)));
 	const out = [el("h3", { id: "code" }, "Code behind these changes")];
 	if (trace.status === "running") out.push(el("p", { class: "muted", role: "status" }, `Undoing edits one group at a time to see what goes away. ${trace.trials} version${trace.trials === 1 ? "" : "s"} tried.`));
@@ -286,11 +287,11 @@ function codeDetail(item, ids, trace) {
 		return out;
 	}
 	for (const cause of relevant) {
-		const count = cause.changes.filter(id => ids.includes(id)).length;
+		const removed = cause.changes.filter(id => ids.includes(id)).length;
 		const own = new Map(cause.pieces.map(piece => [piece, cause.index]));
 		out.push(el("div", { class: "cause", id: `cause-${cause.index}`, style: { "--cause": colorOf(cause.index) } },
 			el("p", {}, el("span", { class: "chip" }, String(cause.index + 1)),
-				` Undoing ${cause.pieces.length === 1 ? "this edit" : `these ${cause.pieces.length} edits together`} removes ${count} of the ${ids.length} change${ids.length === 1 ? "" : "s"} here.`),
+				` Undoing ${cause.pieces.length === 1 ? "this edit" : `these ${cause.pieces.length} edits together`} removes ${removed} of the ${count} change${count === 1 ? "" : "s"} here.`),
 			...diff.flatMap(file => {
 				const hunks = file.hunks.filter(lines => lines.some(line => own.has(line.piece)));
 				return hunks.length || own.has(file.piece) ? fileView(file, hunks, own) : [];
@@ -319,7 +320,7 @@ function pageDetail(item, result) {
 	const region = fullPage ? { x: 0, y: 0, width, height } : item.diff.region;
 	const overlay = () => [
 		...ignored.map(box => el("div", { class: "box ignored", style: place(box), title: "Ignored: also differs between two runs of the old code" })),
-		...boxes.map((box, i) => el("div", { class: `box${box.y < 24 ? " flip" : ""}`, style: place(box) }, el("span", {}, "CHANGED", ...chips(result.trace, `${item.id}#box:${i}`)))),
+		...boxes.map((box, i) => el("div", { class: `box${box.y < 24 ? " flip" : ""}`, style: place(box) }, el("span", {}, "CHANGED", ...chips(result.trace, `${item.id}#${i}`)))),
 	];
 	const place = box => ({
 		left: `${(box.x / width) * 100}%`,
@@ -355,14 +356,13 @@ function pageDetail(item, result) {
 			...causes.map(cause => el("button", { onclick: () => select(cause.id) }, `GET ${cause.path}`))));
 	}
 	out.push(shots);
-	if (item.textRemoved.length + item.textAdded.length) {
+	if (item.text.length) {
 		out.push(el("h3", {}, "Text on the page"), el("ul", {},
-			...item.textRemoved.slice(0, 50).map((line, i) => el("li", { class: "gone" }, `Gone: ${line} `, ...chips(result.trace, `${item.id}#gone:${i}`))),
-			...item.textAdded.slice(0, 50).map((line, i) => el("li", { class: "new" }, `New: ${line} `, ...chips(result.trace, `${item.id}#new:${i}`)))));
+			...item.text.slice(0, 100).map(({ kind, line }, i) =>
+				el("li", { class: kind }, `${kind === "new" ? "New" : "Gone"}: ${line} `, ...chips(result.trace, `${item.id}#${boxes.length + i}`)))));
 	}
 	if (ignored.length) out.push(el("p", { class: "muted" }, `${ignored.length} area${ignored.length === 1 ? "" : "s"} ignored (dashed): they differ between two runs of the old code too.`));
-	const ids = [...boxes.map((_, i) => `${item.id}#box:${i}`), ...item.textRemoved.map((_, i) => `${item.id}#gone:${i}`), ...item.textAdded.map((_, i) => `${item.id}#new:${i}`)];
-	if (item.changed) out.push(...codeDetail(item, ids, result.trace));
+	if (item.changed) out.push(...codeDetail(item, boxes.length + item.text.length, result.trace));
 	return out;
 }
 
@@ -373,11 +373,11 @@ function apiDetail(item, result) {
 		out.push(el("table", {},
 			el("thead", {}, el("tr", {}, el("th", {}, "What"), el("th", {}, "Before"), el("th", {}, "After"))),
 			el("tbody", {}, ...changes.slice(0, 200).map((change, i) =>
-				el("tr", {}, el("td", {}, `${change.path} `, ...chips(result.trace, `${item.id}#row:${i}`)), el("td", { class: "before" }, change.before), el("td", { class: "after" }, change.after))))));
+				el("tr", {}, el("td", {}, `${change.path} `, ...chips(result.trace, `${item.id}#${i}`)), el("td", { class: "before" }, change.before), el("td", { class: "after" }, change.after))))));
 		if (changes.length > 200) out.push(el("p", { class: "muted" }, `${changes.length - 200} more not shown.`));
 	}
 	if (ignored.length) out.push(el("p", { class: "muted" }, `Ignored, because runs of the old code differ here too or .changed.json says so: ${ignored.join(", ")}`));
-	if (item.changed) out.push(...codeDetail(item, changes.map((_, i) => `${item.id}#row:${i}`), result.trace));
+	if (item.changed) out.push(...codeDetail(item, changes.length, result.trace));
 	out.push(el("h3", {}, "Full responses"), el("div", { class: "shots" }, ...["before", "after"].map(side =>
 		el("figure", {}, el("figcaption", {}, `${side === "before" ? "Before" : "After"}: ${item[side].status || "failed"}, ${item[side].ms} ms`), el("pre", {}, pretty(item[side].body))))));
 	return out;

@@ -76,8 +76,7 @@ function describeApi(item: ApiItem): string {
 
 function describePage(item: PageItem, result: Result): MessagePart[] {
 	const lines = [`CHANGED: ${titleOf(item)}, ${item.diff.boxes.length} area(s)`];
-	for (const line of item.textRemoved.slice(0, MAX_CHANGES)) lines.push(`- text gone: ${line}`);
-	for (const line of item.textAdded.slice(0, MAX_CHANGES)) lines.push(`- text new: ${line}`);
+	for (const { kind, line } of item.text.slice(0, MAX_CHANGES)) lines.push(`- text ${kind}: ${line}`);
 	const causes = result.items.filter(i => i.kind === "api" && i.changed && item.requests.includes(i.path));
 	if (causes.length) lines.push(`This page loads responses that also changed: ${causes.map(titleOf).join(", ")}`);
 	const { cropBefore, cropAfter } = item.diff;

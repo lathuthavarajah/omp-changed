@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { diffText } from "../src/compare";
 import { parseConfig } from "../src/config";
 import { type ApiResponse, diffResponses } from "../src/diff";
+import { diffText } from "../src/text-diff";
 
 const json = (value: unknown, status = 200): ApiResponse => ({
 	status,
@@ -74,10 +74,10 @@ describe("diffResponses", () => {
 });
 
 test("diffText drops clock-like lines and keeps real wording changes", () => {
-	expect(diffText("12:00:01\nPay now", ["12:00:02\nPay now"], "12:00:03\nSubmit")).toEqual({
-		removed: ["Pay now"],
-		added: ["Submit"],
-	});
+	expect(diffText("12:00:01\nPay now", ["12:00:02\nPay now"], "12:00:03\nSubmit")).toEqual([
+		{ kind: "gone", line: "Pay now" },
+		{ kind: "new", line: "Submit" },
+	]);
 });
 
 test("config refuses to clone a remote database", () => {
