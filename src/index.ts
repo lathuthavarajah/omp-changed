@@ -3,7 +3,7 @@ import type { ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-age
 import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
 import { openPath } from "@oh-my-pi/pi-coding-agent/utils/open";
 import { prompt } from "@oh-my-pi/pi-utils";
-import { Comparison, type Result } from "./compare";
+import { Comparison, type Result, StoppedError } from "./compare";
 import { CONFIG_FILE, type Config, loadConfig } from "./config";
 import compareBehaviorDescription from "./prompts/compare-behavior.md" with { type: "text" };
 import setupPrompt from "./prompts/setup.md" with { type: "text" };
@@ -26,11 +26,14 @@ const createChangedExtension: ExtensionFactory = api => {
 	let result: Result | undefined;
 	let server: UiServer | undefined;
 	let rerunAfterFix = false;
+	/** Counts stop requests, so a run notices one that came before it had anything to stop. */
+	let stops = 0;
 
 	const killOnExit = () => comparison?.killNow();
 
 	async function compare(ctx: ExtensionContext): Promise<Result> {
 		running ??= (async () => {
+			const stopsBefore = stops;
 			error = undefined;
 			notice = undefined;
 			step = "Reading config";
@@ -44,6 +47,7 @@ const createChangedExtension: ExtensionFactory = api => {
 					step = next;
 					if (ctx.hasUI) ctx.ui.setStatus("changed", `changed: ${next}`);
 				});
+				if (stops !== stopsBefore) throw new StoppedError();
 				const before = baseline ?? (await headSnapshot(root));
 				// Pinned, so the prompt that fixes a rejected change cannot record the broken code as "before".
 				baseline = before;
@@ -54,7 +58,8 @@ const createChangedExtension: ExtensionFactory = api => {
 				void comparison.trace(result);
 				return result;
 			} catch (cause) {
-				error = messageOf(cause);
+				if (cause instanceof StoppedError) notice = "Stopped.";
+				else error = messageOf(cause);
 				throw cause;
 			} finally {
 				step = undefined;
@@ -69,7 +74,9 @@ const createChangedExtension: ExtensionFactory = api => {
 	function compareInBackground(ctx: ExtensionContext): void {
 		compare(ctx).then(
 			done => ctx.ui.notify(`${headline(done)}: ${openUi(ctx)}`, "info"),
-			cause => ctx.ui.notify(`Comparison failed: ${messageOf(cause)}`, "error"),
+			cause => {
+				if (!(cause instanceof StoppedError)) ctx.ui.notify(`Comparison failed: ${messageOf(cause)}`, "error");
+			},
 		);
 	}
 
@@ -147,6 +154,7 @@ const createChangedExtension: ExtensionFactory = api => {
 					accepted = false;
 					ctx.ui.notify('"Before" is now the current code', "info");
 				} else if (action === "stop") {
+					stops++;
 					await comparison?.stop();
 					// The run ends a moment later; returning before that would let the next /changed join it.
 					await running?.catch(() => {});

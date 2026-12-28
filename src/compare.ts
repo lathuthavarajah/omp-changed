@@ -91,6 +91,13 @@ interface Copies {
  */
 type Recheck = (copy: AppCopy) => Promise<boolean[] | undefined>;
 
+/** The user asked for the run to end, so whatever failed because of that is not worth reporting. */
+export class StoppedError extends Error {
+	constructor() {
+		super("Comparison stopped");
+	}
+}
+
 /** One before/after comparison. The two copies stay up after `run` so they can be opened by hand. */
 export class Comparison {
 	#copies: AppCopy[] = [];
@@ -111,8 +118,9 @@ export class Comparison {
 		try {
 			return await this.#run(before, after);
 		} catch (error) {
+			const stopped = this.#stopped;
 			await this.stop();
-			throw error;
+			throw stopped ? new StoppedError() : error;
 		}
 	}
 
@@ -314,7 +322,7 @@ export class Comparison {
 	}
 
 	async #prepare(name: AppCopy["name"], commit: string): Promise<AppCopy> {
-		if (this.#stopped) throw new Error("Comparison stopped");
+		if (this.#stopped) throw new StoppedError();
 		const copy = new AppCopy(name, this.root, this.config);
 		this.#copies.push(copy);
 		await copy.prepare(commit, this.#template);
@@ -322,7 +330,7 @@ export class Comparison {
 	}
 
 	#requireBrowser(): Browser {
-		if (!this.#browser) throw new Error("Comparison stopped");
+		if (!this.#browser) throw new StoppedError();
 		return this.#browser;
 	}
 
@@ -333,7 +341,7 @@ export class Comparison {
 	}
 
 	#step(step: string): void {
-		if (this.#stopped) throw new Error("Comparison stopped");
+		if (this.#stopped) throw new StoppedError();
 		this.onStep(step);
 	}
 }
