@@ -1,4 +1,8 @@
-import { launchHeadlessBrowser, removeUserDataDir } from "@oh-my-pi/pi-coding-agent/tools/browser/launch";
+import {
+	type LaunchHeadlessOptions,
+	launchHeadlessBrowser,
+	removeUserDataDir,
+} from "@oh-my-pi/pi-coding-agent/tools/browser/launch";
 import type { Page, Browser as PuppeteerBrowser } from "puppeteer-core";
 import type { Config } from "./config";
 import { diffInPage, type ImageDiff, type ImageDiffInput } from "./image-diff";
@@ -28,11 +32,13 @@ export class Browser {
 	) {}
 
 	static async launch(): Promise<Browser> {
-		const { browser, userDataDir } = await launchHeadlessBrowser({
+		const options: LaunchHeadlessOptions = {
 			headless: true,
 			// Without the last two, Chrome waits for the display to refresh, and a Mac with its screen off never does.
 			args: ["--force-color-profile=srgb", "--disable-gpu-vsync", "--disable-frame-rate-limit"],
-		});
+		};
+		// Twice, for the same reason as in `#withPage`.
+		const { browser, userDataDir } = await launchHeadlessBrowser(options).catch(() => launchHeadlessBrowser(options));
 		return new Browser(browser, userDataDir);
 	}
 
