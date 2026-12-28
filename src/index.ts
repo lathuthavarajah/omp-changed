@@ -1,17 +1,19 @@
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import * as path from "node:path";
+import type { ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
 import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
 import { openPath } from "@oh-my-pi/pi-coding-agent/utils/open";
-import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { prompt } from "@oh-my-pi/pi-utils";
 import { Comparison, type Result } from "./compare";
-import { CONFIG_FILE, loadConfig } from "./config";
+import { CONFIG_FILE, type Config, loadConfig } from "./config";
+import compareBehaviorDescription from "./prompts/compare-behavior.md" with { type: "text" };
+import setupPrompt from "./prompts/setup.md" with { type: "text" };
 import { describeRejection, describeResult, headline } from "./report";
 import { startServer, type UiServer } from "./server";
 import { headSnapshot, type Snapshot, takeSnapshot } from "./snapshot";
 
 const USAGE = "Usage: /changed [accept | reset | stop]";
 
-export default function changed(pi: ExtensionAPI) {
+const createChangedExtension: ExtensionFactory = api => {
 	/** The code to compare against. Kept until accepted, so follow-up fixes still compare with the original. */
 	let baseline: Snapshot | undefined;
 	/** The accepted code is the current code, so the next prompt may start a fresh baseline. */
@@ -35,6 +37,7 @@ export default function changed(pi: ExtensionAPI) {
 			try {
 				const root = await getRepoRoot(ctx.cwd);
 				const config = await loadConfig(root);
+				if (!config) throw new Error(`No ${CONFIG_FILE} in ${root}. Run /changed to create it.`);
 				await comparison?.stop();
 				// Before the slow parts, so a stop request during them reaches this run.
 				comparison = new Comparison(root, config, next => {
@@ -51,7 +54,7 @@ export default function changed(pi: ExtensionAPI) {
 				void comparison.trace(result);
 				return result;
 			} catch (cause) {
-				error = cause instanceof Error ? cause.message : String(cause);
+				error = messageOf(cause);
 				throw cause;
 			} finally {
 				step = undefined;
@@ -65,15 +68,15 @@ export default function changed(pi: ExtensionAPI) {
 	/** For runs nobody awaits: a rejection here would otherwise take the whole session down. */
 	function compareInBackground(ctx: ExtensionContext): void {
 		compare(ctx).then(
-			done => ctx.ui.notify(`${headline(done)}${server ? `: ${server.url}` : ""}`, "info"),
-			cause => ctx.ui.notify(`Comparison failed: ${cause instanceof Error ? cause.message : cause}`, "error"),
+			done => ctx.ui.notify(`${headline(done)}: ${openUi(ctx)}`, "info"),
+			cause => ctx.ui.notify(`Comparison failed: ${messageOf(cause)}`, "error"),
 		);
 	}
 
 	async function accept(ctx: ExtensionContext): Promise<void> {
 		if (running) throw new Error("Wait for the comparison to finish");
 		if (!result || result.startError) throw new Error("There is no working comparison to accept");
-		const now = await takeSnapshot(await getRepoRoot(ctx.cwd), "now");
+		const now = await takeSnapshot(ctx.cwd, "now");
 		baseline = { ...result.after, label: "last accepted version" };
 		// Edits made since the comparison were never reviewed, so they must stay in the next one.
 		accepted = now.tree === result.after.tree;
@@ -84,7 +87,7 @@ export default function changed(pi: ExtensionAPI) {
 
 	function openUi(ctx: ExtensionContext): string {
 		server ??= startServer({
-			view: () => ({ project: basename(ctx.cwd), step, error, notice, result }),
+			view: () => ({ project: path.basename(ctx.cwd), step, error, notice, result }),
 			accept: () => accept(ctx),
 			rerun: () => compareInBackground(ctx),
 			async reject(id, note) {
@@ -93,7 +96,7 @@ export default function changed(pi: ExtensionAPI) {
 				if (!item && !result.startError) throw new Error("That check is no longer in the results");
 				rerunAfterFix = true;
 				// `followUp` only queues when idle; omitting it starts the turn.
-				await pi.sendUserMessage(
+				await api.sendUserMessage(
 					describeRejection(result, item, note),
 					ctx.isIdle() ? undefined : { deliverAs: "followUp" },
 				);
@@ -103,32 +106,33 @@ export default function changed(pi: ExtensionAPI) {
 		return server.url;
 	}
 
-	pi.on("before_agent_start", async (event, ctx) => {
+	api.on("before_agent_start", async (event, ctx) => {
 		if (ctx.agent.kind !== "main" || event.reason === "revive") return;
-		if (baseline && !accepted) return;
-		const root = await getRepoRoot(ctx.cwd).catch(() => undefined);
-		if (!root || !existsSync(join(root, CONFIG_FILE))) return;
+		if ((baseline && !accepted) || !(await findConfig(ctx))) return;
 		try {
-			baseline = await takeSnapshot(root, "before your prompt");
+			baseline = await takeSnapshot(ctx.cwd, "before your prompt");
 			accepted = false;
 		} catch (cause) {
-			ctx.ui.notify(`Could not record "before": ${cause instanceof Error ? cause.message : cause}`, "warning");
+			ctx.ui.notify(`Could not record "before": ${messageOf(cause)}`, "warning");
 		}
 	});
 
-	pi.on("agent_end", async (event, ctx) => {
+	api.on("agent_end", async (event, ctx) => {
 		if (ctx.agent.kind !== "main" || event.willContinue || event.awaitingAsyncWork || running) return;
-		const root = await getRepoRoot(ctx.cwd).catch(() => undefined);
-		if (!root || !existsSync(join(root, CONFIG_FILE))) return;
-		if (!rerunAfterFix && !(await loadConfig(root).catch(() => undefined))?.auto) return;
+		const config = await findConfig(ctx);
+		if (!config || !(rerunAfterFix || config.auto)) return;
+		const { tree } = await takeSnapshot(ctx.cwd, "now");
+		if (tree === (result?.after.tree ?? baseline?.tree)) {
+			if (rerunAfterFix) notice = "omp finished without changing any code.";
+			rerunAfterFix = false;
+			return;
+		}
 		rerunAfterFix = false;
-		const { tree } = await takeSnapshot(root, "now");
-		if (tree === (result?.after.tree ?? baseline?.tree)) return;
 		// Not awaited: handlers are cut off after 30 seconds.
 		compareInBackground(ctx);
 	});
 
-	pi.registerCommand("changed", {
+	api.registerCommand("changed", {
 		description: "Compare pages and API responses before and after the agent's edits",
 		getArgumentCompletions: prefix =>
 			["accept", "reset", "stop"].filter(v => v.startsWith(prefix)).map(value => ({ value, label: value })),
@@ -139,7 +143,7 @@ export default function changed(pi: ExtensionAPI) {
 					await accept(ctx);
 					ctx.ui.notify("Accepted", "info");
 				} else if (action === "reset") {
-					baseline = await takeSnapshot(await getRepoRoot(ctx.cwd), "manual reset");
+					baseline = await takeSnapshot(ctx.cwd, "manual reset");
 					accepted = false;
 					ctx.ui.notify('"Before" is now the current code', "info");
 				} else if (action === "stop") {
@@ -151,23 +155,31 @@ export default function changed(pi: ExtensionAPI) {
 				} else if (action) {
 					ctx.ui.notify(USAGE, "warning");
 				} else {
-					await loadConfig(await getRepoRoot(ctx.cwd));
+					if (!(await loadConfig(await getRepoRoot(ctx.cwd)))) {
+						// Not compared straight away: the file holds commands to run, so the user reads it first.
+						ctx.ui.notify(`Setting up ${CONFIG_FILE}. Check it, then run /changed again.`, "info");
+						await api.sendUserMessage(
+							prompt.render(setupPrompt),
+							ctx.isIdle() ? undefined : { deliverAs: "followUp" },
+						);
+						return;
+					}
 					const url = openUi(ctx);
 					compareInBackground(ctx);
 					ctx.ui.notify(`Comparing: ${url}`, "info");
 					if (ctx.mode === "tui") openPath(url);
 				}
 			} catch (cause) {
-				ctx.ui.notify(cause instanceof Error ? cause.message : String(cause), "error");
+				ctx.ui.notify(messageOf(cause), "error");
 			}
 		},
 	});
 
-	pi.registerTool({
+	api.registerTool({
 		name: "compare_behavior",
 		label: "Compare Behavior",
-		description: `Runs the app before and after your edits and reports which pages (screenshots) and GET responses changed. Use it after editing an app that has a ${CONFIG_FILE}, before saying the work is done, to catch changes you did not intend.`,
-		parameters: pi.zod.object({}),
+		description: compareBehaviorDescription,
+		parameters: api.zod.object({}),
 		approval: "exec",
 		async execute(_id, _params, signal, onUpdate, ctx) {
 			const stop = () => void comparison?.stop();
@@ -182,14 +194,29 @@ export default function changed(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("session_start", () => {
+	api.on("session_start", () => {
 		process.once("exit", killOnExit);
 	});
 
-	pi.on("session_shutdown", async () => {
+	api.on("session_shutdown", async () => {
 		server?.stop();
 		server = undefined;
 		await comparison?.stop();
 		process.off("exit", killOnExit);
 	});
+};
+
+export default createChangedExtension;
+
+/** Undefined outside a repository, or when the config is missing or broken; `/changed` reports which. */
+async function findConfig(ctx: ExtensionContext): Promise<Config | undefined> {
+	try {
+		return await loadConfig(await getRepoRoot(ctx.cwd));
+	} catch {
+		return undefined;
+	}
+}
+
+function messageOf(cause: unknown): string {
+	return cause instanceof Error ? cause.message : String(cause);
 }

@@ -1,4 +1,8 @@
+import { prompt } from "@oh-my-pi/pi-utils";
 import { type ApiItem, changeIds, type Item, type PageItem, type Result } from "./compare";
+import causesPrompt from "./prompts/causes.md" with { type: "text" };
+import doesNotStartPrompt from "./prompts/does-not-start.md" with { type: "text" };
+import looksWrongPrompt from "./prompts/looks-wrong.md" with { type: "text" };
 
 const MAX_CHANGES = 25;
 const MAX_CAUSE_LINES = 60;
@@ -25,15 +29,13 @@ export function describeResult(result: Result): MessagePart[] {
 
 /** What the agent gets when the user clicks "Looks wrong". */
 export function describeRejection(result: Result, item: Item | undefined, note: string): MessagePart[] {
-	const comment = note ? `\n\nMy note: ${note}` : "";
+	const comment = note && `My note: ${note}`;
 	if (!item) {
-		return [{ type: "text", text: `Your change stops the app from starting. Please fix it.${comment}\n\n${result.startError}` }];
+		const log = result.startError ?? "";
+		return [{ type: "text", text: prompt.render(doesNotStartPrompt, { note: comment, log }) }];
 	}
 	return [
-		{
-			type: "text",
-			text: `I compared the app before and after your edits. ${titleOf(item)} changed in a way that looks wrong. Find the cause and fix it, keeping the intended parts of your change.${comment}`,
-		},
+		{ type: "text", text: prompt.render(looksWrongPrompt, { target: titleOf(item), note: comment }) },
 		...describeItem(item, result),
 		...describeCauses(item, result),
 	];
@@ -55,12 +57,7 @@ function describeCauses(item: Item, result: Result): MessagePart[] {
 		excerpts.push(...lines.slice(0, MAX_CAUSE_LINES).map(line => `${line.kind}${line.text}`));
 		if (lines.length > MAX_CAUSE_LINES) excerpts.push(`...and ${lines.length - MAX_CAUSE_LINES} more lines`);
 	}
-	return [
-		{
-			type: "text",
-			text: `Undoing these edits makes it go away, so start here:\n\`\`\`diff\n${excerpts.join("\n")}\n\`\`\``,
-		},
-	];
+	return [{ type: "text", text: prompt.render(causesPrompt, { edits: excerpts.join("\n") }) }];
 }
 
 function describeItem(item: Item, result: Result): MessagePart[] {

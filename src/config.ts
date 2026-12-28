@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import * as path from "node:path";
+import { isEnoent } from "@oh-my-pi/pi-utils";
 
 export const CONFIG_FILE = ".changed.json";
 
@@ -29,16 +29,14 @@ export interface Config {
 	startTimeoutSeconds: number;
 }
 
-const EXAMPLE = `{ "start": "npm run dev", "pages": ["/"], "requests": ["/api/orders"] }`;
-
-export async function loadConfig(root: string): Promise<Config> {
-	let raw: string;
+/** Returns undefined when the project is not set up. */
+export async function loadConfig(root: string): Promise<Config | undefined> {
 	try {
-		raw = await readFile(join(root, CONFIG_FILE), "utf8");
-	} catch {
-		throw new Error(`No ${CONFIG_FILE} in ${root}. Minimal example: ${EXAMPLE}`);
+		return parseConfig(await Bun.file(path.join(root, CONFIG_FILE)).text());
+	} catch (error) {
+		if (isEnoent(error)) return undefined;
+		throw error;
 	}
-	return parseConfig(raw);
 }
 
 export function parseConfig(raw: string): Config {
@@ -49,8 +47,8 @@ export function parseConfig(raw: string): Config {
 	if (pages.length + requests.length === 0) {
 		throw new Error(`${CONFIG_FILE}: list at least one entry in "pages" or "requests"`);
 	}
-	for (const path of [...pages, ...requests]) {
-		if (!path.startsWith("/")) throw new Error(`${CONFIG_FILE}: "${path}" must start with "/"`);
+	for (const entry of [...pages, ...requests]) {
+		if (!entry.startsWith("/")) throw new Error(`${CONFIG_FILE}: "${entry}" must start with "/"`);
 	}
 	if (c.database) {
 		if (!c.database.url || !c.database.env) throw new Error(`${CONFIG_FILE}: "database" needs "url" and "env"`);

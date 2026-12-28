@@ -1,6 +1,6 @@
-import { join } from "node:path";
 import type { Result } from "./compare";
 import { headline } from "./report";
+import page from "./ui.html.txt" with { type: "text" };
 
 export interface View {
 	project: string;
@@ -38,7 +38,7 @@ export function startServer(actions: Actions): UiServer {
 			if (given !== token) return new Response("Not found", { status: 404 });
 			if (req.method === "GET") {
 				if (route === "") {
-					return new Response(Bun.file(join(import.meta.dir, "ui.html")), {
+					return new Response(page, {
 						headers: { "Content-Type": "text/html; charset=utf-8", "Referrer-Policy": "no-referrer" },
 					});
 				}
@@ -81,7 +81,8 @@ function stateOf(view: View): object {
 
 function image(result: Result | undefined, [run, index, side]: string[]): Response {
 	const item = result && String(result.finishedAt) === run ? result.items[Number(index)] : undefined;
-	if (item?.kind !== "page" || (side !== "before" && side !== "after")) return new Response("Not found", { status: 404 });
+	if (item?.kind !== "page" || (side !== "before" && side !== "after"))
+		return new Response("Not found", { status: 404 });
 	return new Response(Buffer.from(item.images[side], "base64"), {
 		headers: { "Content-Type": "image/png", "Cache-Control": "private, max-age=3600" },
 	});
